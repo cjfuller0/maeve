@@ -35,4 +35,4 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --title "Maeve $GITHUB_REF_NAME" --generate-notes || true
           gh release upload "$GITHUB_REF_NAME" --clobber \
-            $(ls release/*.zip release/*.dmg release/*.tar.gz release/*.deb 2>/dev/null)
+            $(ls release/*.zip release/*.dmg release/*.tar.gz 2>/dev/null)
