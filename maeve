@@ -1120,6 +1120,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -); command -v claude)
 if [ -z "$real" ]; then echo "claude: command not found" >&2; exit 127; fi
 case "$MAEVE_SURFACE" in *[!0-9a-f]*|"") exec "$real" "$@";; esac
+# Subcommands (attach, agents, logs...) must come first: after --settings, claude reads
+# `attach <id>` as a prompt instead.
+case "$1" in attach|agents|logs|stop|rm|respawn|auth|mcp|plugin|plugins|doctor|install|update) exec "$real" "$@";; esac
 if [ "$MAEVE_CLAUDE_HOOKS" != 0 ] && [ -r "$MAEVE_CLAUDE_SETTINGS" ]; then
   exec "$real" --settings "$(sed "s/__MAEVE_SURFACE__/$MAEVE_SURFACE/g" "$MAEVE_CLAUDE_SETTINGS")" "$@"
 fi
