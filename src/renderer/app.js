@@ -597,7 +597,13 @@ class App {
   }
 
   // ------------------------------------------------------------ messages from the socket
+  /** The pane a message is about. A Claude hook's message names its session too: the pane
+   * that has that session wins, since a reattached session still reports the pane id it
+   * was started in. */
   paneOf(msg) {
+    if (typeof msg.session_id === "string" && msg.session_id) {
+      for (const p of this.panesById.values()) if (p.claude === msg.session_id) return p;
+    }
     return this.panesById.get(msg.surface);
   }
 
@@ -676,6 +682,8 @@ class App {
       if (x.cwd) p.curCwd = x.cwd;
       if (x.ports) p.ports = x.ports;
       if (git && id in git) p.git = git[id];
+      // what the agent says it's doing, in its own word (Nucleating, Working, ...)
+      p.activityWord = p.vendors.length ? p.activity() : null;
       // an agent that died without telling us leaves no stale pill
       for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
     }
@@ -929,15 +937,26 @@ class App {
       const v = pane.vendors.includes(key) ? key : null;
       if (v) pillFor.add(v);
       const color = resolveColor(st.color);
+      // while it works, the agent's own word for it instead of "Running"
+      const value = v && st.icon === "spinner" && pane.activityWord ? pane.activityWord : st.value;
       return el("span.pill", {
-        title: `${key}: ${st.value}${ws.panes.length > 1 ? ` in ${pane.fg || basename(pane.cwd())}` : ""}`,
+        title: `${key}: ${value}${ws.panes.length > 1 ? ` in ${pane.fg || basename(pane.cwd())}` : ""}`,
         style: color ? { color, background: `${color}29` } : {},
       },
       v ? vendorIcon(v, 11) : null,
       st.icon === "spinner" ? el("span.spinner") : st.icon && st.icon.length <= 2 ? el("span", { text: st.icon }) : null,
-      el("span", { text: st.value }));
+      el("span", { text: value }));
     });
-    for (const v of vendors) if (!pillFor.has(v)) pills.unshift(el("span.pill.plain", { title: `${VENDORS[v]?.label || v} running` }, vendorIcon(v, 11), el("span", { text: VENDORS[v]?.label || v })));
+    for (const v of vendors) {
+      if (pillFor.has(v)) continue;
+      // agents without hooks (Codex, Gemini, ...): their spinner word shows they're working
+      const word = ws.panes.find((p) => p.vendors.includes(v) && p.activityWord)?.activityWord;
+      const label = VENDORS[v]?.label || v;
+      pills.unshift(word
+        ? el("span.pill", { title: `${label}: ${word}`, style: { color: "#98c379", background: "#98c37929" } },
+          vendorIcon(v, 11), el("span.spinner"), el("span", { text: word }))
+        : el("span.pill.plain", { title: `${label} running` }, vendorIcon(v, 11), el("span", { text: label })));
+    }
     // what each pane runs, unless an agent pill already says it
     const cmds = ws.panes.filter((p) => p.fg && !p.vendors.length && !(p.fg.split(" ")[0] in p.status)).map((p) => p.fg);
     let prog = ws.progress;

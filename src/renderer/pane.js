@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { THEME, el, newId } from "./util.js";
+import { agentActivity } from "../shared/activity.js";
 
 const api = window.maeve;
 
@@ -156,6 +157,12 @@ export class Pane {
     return lines.slice(-maxLines).join("\n");
   }
 
+  /** The word an agent's own spinner shows right now, e.g. Claude Code's "Nucleating…"
+   * or Codex's "Working", read off the screen; null when there's none. */
+  activity() {
+    return agentActivity(this.snapshot(40, 200).split("\n"));
+  }
+
   hangup() {
     api.hangup(this.id);
   }
@@ -165,3 +172,4 @@ export class Pane {
     this.term.dispose();
   }
 }
+

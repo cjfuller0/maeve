@@ -10,6 +10,7 @@ const path = require("path");
 const pty = require("node-pty");
 
 const claude = require("./claude");
+const { validSid } = require("../shared/claude-session");
 const procinfo = require("./procinfo");
 const shellInt = require("./shell");
 const session = require("./session");
@@ -90,9 +91,28 @@ function installRuntime() {
   shellInt.install(path.join(RUNTIME_DIR, "shell"));
 }
 
+// Claude sessions started under the old GTK Maeve keep its hooks when they are reattached,
+// and those report to its socket: listen there too, when that Maeve isn't running.
+const LEGACY_SOCK = process.platform === "linux" && process.env.XDG_RUNTIME_DIR && !process.env.MAEVE_RUNTIME_DIR
+  ? path.join(process.env.XDG_RUNTIME_DIR, "maeve.sock") : null;
+let legacyServing = false;
+
 function serve() {
+  listenOn(SOCK);
+  if (LEGACY_SOCK) {
+    // only if nothing answers there: the GTK Maeve may still be running
+    const probe = net.createConnection(LEGACY_SOCK);
+    probe.on("connect", () => probe.destroy());
+    probe.on("error", () => {
+      legacyServing = true;
+      listenOn(LEGACY_SOCK);
+    });
+  }
+}
+
+function listenOn(sock) {
   try {
-    fs.unlinkSync(SOCK);
+    fs.unlinkSync(sock);
   } catch {
     /* not there */
   }
@@ -104,18 +124,28 @@ function serve() {
       if (buf.length > 1 << 20) c.destroy();
     });
     c.on("end", () => {
+      const msgs = [];
       for (const line of buf.split("\n")) {
         if (!line.trim()) continue;
         try {
-          onMessage(JSON.parse(line));
+          msgs.push(JSON.parse(line));
         } catch {
           /* bad line */
         }
       }
+      // a hook's messages come as one batch, and one of them names the Claude session:
+      // the app routes the batch by it, since a reattached session keeps the pane id
+      // (and socket) it was started with, wherever it is now
+      const sid = msgs.find((m) => m && m.cmd === "claude-session" && validSid(m.session_id))?.session_id;
+      for (const m of msgs) {
+        if (sid && m && typeof m === "object" && !m.session_id) m.session_id = sid;
+        onMessage(m);
+      }
     });
     c.on("error", () => {});
   });
-  srv.listen(SOCK, () => fs.chmodSync(SOCK, 0o600));
+  srv.on("error", (e) => console.error(`maeve: can't listen on ${sock}: ${e.message}`));
+  srv.listen(sock, () => fs.chmodSync(sock, 0o600));
 }
 
 function onMessage(msg) {
@@ -437,10 +467,12 @@ if (RELAUNCHING) {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => requestSaveThenQuit());
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
-    try {
-      fs.unlinkSync(SOCK);
-    } catch {
-      /* gone */
+    for (const sock of [SOCK, legacyServing ? LEGACY_SOCK : null]) {
+      try {
+        if (sock) fs.unlinkSync(sock);
+      } catch {
+        /* gone */
+      }
     }
   });
 }

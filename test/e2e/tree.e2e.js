@@ -105,3 +105,35 @@ test("child workspaces: opened from a workspace, folded, moved, and saved", { ti
   assert.deepEqual(await tree(win), [[0, "parent"], [1, "other"], [1, "kid1"]]);
   await app.close();
 });
+
+test("agent status: routed by session id, and the agent's own spinner word", { timeout: 60_000 }, async () => {
+  const net = require("net");
+  const path = require("path");
+  const dirs = tempDirs();
+  const fake = path.join(dirs.base, "fakebin");
+  fs.mkdirSync(fake);
+  fs.writeFileSync(path.join(fake, "claude"),
+    "#!/bin/sh\nprintf '\\n✻ Nucleating… (3s · esc to interrupt)\\n\\n> \\n'\nsleep 300\n", { mode: 0o755 });
+  const { app, win } = await launch(dirs);
+  await sleep(800);
+
+  // a hook from a reattached session: an old pane id, and the session this pane has
+  const SID = "11111111-2222-4333-8444-555555555555";
+  await win.evaluate((sid) => { window.__maeve.cur.panes[0].claude = sid; }, SID);
+  const batch = [
+    { cmd: "set-status", surface: "0123456789ab", key: "claude", value: "Running", color: "green", icon: "spinner", priority: 100 },
+    { cmd: "claude-session", surface: "0123456789ab", session_id: SID, ended: false },
+  ].map((m) => JSON.stringify(m)).join("\n");
+  await new Promise((resolve, reject) => {
+    const c = net.createConnection(path.join(dirs.run, "maeve.sock"), () => c.end(batch));
+    c.on("close", resolve);
+    c.on("error", reject);
+  });
+  await until(() => win.evaluate(() => /Running/.test(document.querySelector(".ws-row")?.textContent || "")));
+  await win.evaluate(() => { const p = window.__maeve.cur.panes[0]; p.status = {}; });
+
+  // an agent working: the sidebar shows its word, not a made-up one
+  await type(win, `${fake}/claude\r`);
+  await until(() => win.evaluate(() => /Nucleating/.test(document.querySelector(".ws-row")?.textContent || "")), 10_000);
+  await app.close();
+});
