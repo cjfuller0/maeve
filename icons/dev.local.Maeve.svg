@@ -14,8 +14,7 @@
       <stop offset="0.45" stop-color="#2f8cf0"/>
       <stop offset="1" stop-color="#0e3f9e"/>
     </linearGradient>
-    <clipPath id="head"><ellipse cx="128" cy="146" rx="77" ry="65"/></clipPath>
-  </defs>
+      </defs>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
   <!-- whiskers (behind head) -->
   <g stroke="#c9cee0" stroke-width="3.5" stroke-linecap="round">
@@ -38,20 +37,19 @@
   <ellipse cx="158" cy="141" rx="4" ry="11" fill="#1b1e2e"/>
   <circle cx="102" cy="134" r="3" fill="#ffffff"/>
   <circle cx="162" cy="134" r="3" fill="#ffffff"/>
-  <!-- goggles: the strap wraps round the head, two tinted lenses on a bridge -->
-  <g clip-path="url(#head)">
-    <path d="M40 134 Q128 124 216 134 L216 150 Q128 140 40 150 Z" fill="#1c4fa8"/>
-    <path d="M40 137 Q128 127 216 137" fill="none" stroke="#3d78d6" stroke-width="2"/>
+  <!-- sport sunglasses: one wraparound mirrored shield under a slim top bar, arms to the ears -->
+  <g stroke="#0b2a66" stroke-linecap="round" stroke-width="5">
+    <line x1="64" y1="127" x2="55" y2="124"/>
+    <line x1="192" y1="127" x2="201" y2="124"/>
   </g>
-  <g stroke="#0b2a66" stroke-width="4" stroke-linejoin="round">
-    <path d="M73 132 Q76 118 98 119 Q120 120 122 136 Q123 154 104 158 Q82 161 75 150 Q71 142 73 132 Z" fill="url(#lens)" fill-opacity="0.96"/>
-    <path d="M183 132 Q180 118 158 119 Q136 120 134 136 Q133 154 152 158 Q174 161 181 150 Q185 142 183 132 Z" fill="url(#lens)" fill-opacity="0.96"/>
-    <path d="M121 138 Q128 132 135 138" fill="none" stroke-width="5" stroke-linecap="round"/>
-  </g>
-  <!-- glints on the lenses -->
-  <g fill="none" stroke="#ffffff" stroke-linecap="round" opacity="0.85">
-    <path d="M82 131 Q86 125 95 124" stroke-width="3.5"/>
-    <path d="M142 131 Q146 125 155 124" stroke-width="3.5"/>
+  <path d="M62 126 Q128 114 194 126 L190 140 Q184 158 160 160 Q142 160 136 150 Q132 144 128 144 Q124 144 120 150 Q114 160 96 160 Q72 158 66 140 Z"
+        fill="url(#lens)" stroke="#0b2a66" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M60 127 Q128 113 196 127" fill="none" stroke="#0b2a66" stroke-width="7" stroke-linecap="round"/>
+  <!-- glints across the shield -->
+  <g fill="none" stroke="#ffffff" stroke-linecap="round" opacity="0.8">
+    <path d="M76 140 L96 126" stroke-width="4"/>
+    <path d="M86 146 L100 136" stroke-width="2.5"/>
+    <path d="M150 140 L170 126" stroke-width="4"/>
   </g>
   <!-- nose and mouth -->
   <path d="M120 164 L136 164 L128 173 Z" fill="#f08aa6"/>
