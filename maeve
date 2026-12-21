@@ -434,13 +434,20 @@ def pr_label(info):
 class Pane:
     """One terminal."""
 
-    def __init__(self, ws, cwd, run=None, claude_session=None):
+    def __init__(self, ws, cwd, run=None, claude_session=None, pane_id=None):
         self.ws = ws
         # Claude Code session running here (from its hooks); resumed after a restart
         self.claude_session = claude_session if _valid_sid(claude_session) else None
         if self.claude_session and not run:
-            run = f"claude --resume {self.claude_session}"
-        self.id = uuid.uuid4().hex[:12]
+            # Closing Maeve hangs up claude, which may keep the session alive in the
+            # background (`claude --resume` refuses then): attach if so, else resume.
+            sid = self.claude_session
+            # attach takes the short id (first 8 chars), not the full session UUID
+            run = f"claude attach {sid[:8]} || claude --resume {sid}"
+        # The id is kept across restarts: an attached background session still has
+        # the old surface id baked into its hooks.
+        self.id = pane_id if isinstance(pane_id, str) and re.fullmatch(r"[0-9a-f]{12}", pane_id) \
+            else uuid.uuid4().hex[:12]
         self.pid = None
         self.start_cwd = cwd if cwd and os.path.isdir(cwd) else HOME
         self.unread_at = 0.0  # 0 means read
@@ -571,7 +578,7 @@ class Workspace:
             paned.set_end_child(self._build(node["b"]))
             self._set_ratio(paned, node.get("ratio", 0.5))
             return paned
-        p = Pane(self, node.get("cwd"), run, node.get("claude"))
+        p = Pane(self, node.get("cwd"), run, node.get("claude"), node.get("id"))
         self.panes.append(p)
         return p.frame
 
@@ -583,7 +590,7 @@ class Workspace:
                 ratio = w.get_position() / size if size > 0 else 0.5
                 return {"split": "h" if horiz else "v", "ratio": round(ratio, 3),
                         "a": ser(w.get_start_child()), "b": ser(w.get_end_child())}
-            leaf = {"cwd": w.pane.cwd()}
+            leaf = {"cwd": w.pane.cwd(), "id": w.pane.id}
             if w.pane.claude_session:
                 leaf["claude"] = w.pane.claude_session
             return leaf
