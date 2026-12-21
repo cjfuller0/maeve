@@ -10,7 +10,7 @@
     "build:renderer": "esbuild src/renderer/app.js --bundle --format=iife --outfile=dist/renderer.js --loader:.css=css --sourcemap",
     "start": "npm run build:renderer && electron .",
     "test": "node --test test/*.test.js",
-    "test:e2e": "npm run build:renderer && node --test --test-concurrency=1 test/e2e/",
+    "test:e2e": "npm run build:renderer && node --test --test-concurrency=1 test/e2e/*.e2e.js",
     "rebuild": "electron-rebuild -f -w node-pty",
     "dist": "npm run build:renderer && electron-builder --publish never",
     "postinstall": "electron-builder install-app-deps"
