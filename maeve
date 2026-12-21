@@ -1,0 +1,1835 @@
+#!/usr/bin/env python3
+"""Maeve: a Linux terminal for running many coding agents side by side.
+
+Workspace sidebar with groups, split panes, notification rings and panel,
+git branch / PR / listening ports per workspace, and session restore.
+Built on GTK4, libadwaita and VTE.
+
+  maeve                              launch the app
+  maeve notify [--title T] BODY      (inside Maeve) flag this pane
+  maeve new [--name N] [--group G] [--cwd DIR] [CMD...]
+                                     open a workspace, optionally running CMD
+  maeve rename NAME                  (inside Maeve) rename this workspace
+  maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
+                                     (inside Maeve) show a status pill in the sidebar
+  maeve clear-status KEY
+  maeve set-progress 0.0-1.0 [--label L] / maeve clear-progress
+  maeve log [--level info|progress|success|warning|error] [--source S] MESSAGE
+  maeve clear-log
+  maeve claude-hook                  Claude Code hook (reads event JSON on stdin)
+
+Inside Maeve, `claude` runs through a small wrapper that adds hooks, so each
+Claude Code session shows Running / Needs input / Waiting in the sidebar.
+Set MAEVE_CLAUDE_HOOKS=0 to turn that off.
+"""
+import json
+import os
+import socket
+import sys
+
+APP_ID = "dev.local.Maeve"
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/maeve-{os.getuid()}"
+SOCK = os.path.join(RUNTIME_DIR, "maeve.sock")
+CLI_COMMANDS = ("notify", "new", "rename", "claude-hook", "set-status", "clear-status",
+                "set-progress", "clear-progress", "log", "clear-log")
+LOG_LEVELS = ("info", "progress", "success", "warning", "error")
+
+
+# ---------------------------------------------------------------- CLI side ---
+def _send(*msgs, sock=None):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    s.connect(sock or os.environ.get("MAEVE_SOCKET", SOCK))
+    s.sendall("".join(json.dumps(m) + "\n" for m in msgs).encode())
+    s.close()
+
+
+def _claude_messages(ev, surface):
+    """Map a Claude Code hook event to sidebar status (and notification) messages."""
+    name = ev.get("hook_event_name")
+    sid = ev.get("session_id")
+    sess = [{"cmd": "claude-session", "surface": surface, "session_id": sid,
+             "ended": name == "SessionEnd"}] if isinstance(sid, str) else []
+
+    def status(value, color, icon=None):
+        return {"cmd": "set-status", "surface": surface, "key": "claude", "value": value,
+                "color": color, "icon": icon, "priority": 100, "owner": "claude"}
+
+    def note(body):
+        return {"cmd": "notify", "surface": surface, "title": "Claude Code", "body": body}
+
+    if name in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        return [status("Running", "green", "spinner")] + sess
+    if name == "SessionStart":
+        return [status("Waiting", "blue")] + sess
+    if name == "Stop":
+        return [status("Waiting", "blue"), note("Finished, waiting for you")] + sess
+    if name == "Notification":
+        msg = ev.get("message") or "Needs your attention"
+        if ev.get("notification_type") == "idle_prompt" or "waiting for your input" in msg.lower():
+            return [status("Waiting", "blue")] + sess  # idle reminder: Stop already notified
+        return [status("Needs input", "orange", "!"), note(msg)] + sess
+    if name == "SessionEnd":
+        return [{"cmd": "clear-status", "surface": surface, "key": "claude"}] + sess
+    return []
+
+
+def cli(argv):
+    import argparse
+    surface = os.environ.get("MAEVE_SURFACE")
+    cmd, rest = argv[0], argv[1:]
+
+    if cmd == "claude-hook":
+        # Must never break Claude Code: silent no-op outside Maeve or on error.
+        # The wrapper passes --surface/--socket, since the session may not inherit our env.
+        sock = None
+        for flag, val in zip(rest, rest[1:]):
+            if flag == "--surface":
+                surface = val
+            elif flag == "--socket":
+                sock = val
+        try:
+            ev = json.load(sys.stdin)
+        except Exception:
+            ev = {}
+        if not surface:
+            return
+        try:
+            msgs = _claude_messages(ev, surface)
+            if msgs:
+                _send(*msgs, sock=sock)
+        except Exception:
+            pass
+        return
+
+    try:
+        if cmd == "notify":
+            p = argparse.ArgumentParser(prog="maeve notify")
+            p.add_argument("--title", default="")
+            p.add_argument("body", nargs="?", default="Needs attention")
+            a = p.parse_args(rest)
+            if not surface:
+                sys.exit("maeve: not running inside a Maeve terminal")
+            _send({"cmd": "notify", "surface": surface, "title": a.title, "body": a.body})
+        elif cmd == "rename":
+            p = argparse.ArgumentParser(prog="maeve rename")
+            p.add_argument("name")
+            a = p.parse_args(rest)
+            if not surface:
+                sys.exit("maeve: not running inside a Maeve terminal")
+            _send({"cmd": "rename", "surface": surface, "name": a.name})
+        elif cmd in ("set-status", "clear-status", "set-progress", "clear-progress", "log", "clear-log"):
+            p = argparse.ArgumentParser(prog=f"maeve {cmd}")
+            if cmd == "set-status":
+                p.add_argument("key")
+                p.add_argument("value")
+                p.add_argument("--icon", help="'spinner', an icon name, or a short glyph")
+                p.add_argument("--color", help="a name (blue, green, orange...) or #hex")
+                p.add_argument("--priority", type=int, default=0)
+            elif cmd == "clear-status":
+                p.add_argument("key")
+            elif cmd == "set-progress":
+                p.add_argument("value", type=float)
+                p.add_argument("--label", default="")
+            elif cmd == "log":
+                p.add_argument("--level", choices=LOG_LEVELS, default="info")
+                p.add_argument("--source", default="")
+                p.add_argument("message", nargs="+")
+            a = vars(p.parse_args(rest))
+            if not surface:
+                sys.exit("maeve: not running inside a Maeve terminal")
+            if cmd == "log":
+                a["message"] = " ".join(a["message"])
+            _send({"cmd": cmd, "surface": surface, **a})
+        elif cmd == "new":
+            p = argparse.ArgumentParser(prog="maeve new")
+            p.add_argument("--name")
+            p.add_argument("--group")
+            p.add_argument("--cwd", default=os.getcwd())
+            p.add_argument("command", nargs=argparse.REMAINDER)
+            a = p.parse_args(rest)
+            words = a.command[1:] if a.command[:1] == ["--"] else a.command
+            import shlex
+            run = words[0] if len(words) == 1 else shlex.join(words)
+            _send({"cmd": "new", "name": a.name, "group": a.group,
+                   "cwd": os.path.abspath(a.cwd), "run": run.strip()})
+    except OSError:
+        sys.exit("maeve: Maeve is not running")
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in CLI_COMMANDS:
+    cli(sys.argv[1:])
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------- GUI side ---
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+import warnings
+
+import re
+import shlex
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Adw", "1")
+try:
+    gi.require_version("Vte", "3.91")
+except ValueError:
+    sys.exit("maeve: VTE for GTK4 is missing. Install it with: sudo pacman -S vte4")
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "maeve")
+SESSION = os.path.join(STATE_DIR, "session.json")
+FONT = os.environ.get("MAEVE_FONT", "Monospace 11")
+HOME = os.path.expanduser("~")
+SHELL = os.environ.get("SHELL", "/bin/bash")
+GH = shutil.which("gh")
+
+FG = "#d7dae0"
+BG = "#1e2127"
+PALETTE = [
+    "#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+    "#5c6370", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#ffffff",
+]
+GROUP_COLORS = {
+    "blue": "#61afef", "green": "#98c379", "yellow": "#e5c07b", "orange": "#d19a66",
+    "red": "#e06c75", "purple": "#c678dd", "pink": "#f5a3c7", "gray": "#8b93a1",
+}
+RING = "#61afef"
+
+CSS = """
+.pane { border: 2px solid transparent; border-radius: 5px; }
+.pane.unread { border-color: %(ring)s; }
+.ws-row { padding: 7px 10px 7px 8px; border-left: 3px solid transparent; }
+.ws-title { font-weight: bold; }
+.ws-meta { font-size: 0.82em; opacity: 0.65; }
+.ws-note { font-size: 0.82em; color: %(ring)s; }
+.ws-dot { color: %(ring)s; font-size: 0.75em; }
+.grp-row { padding: 10px 8px 4px 6px; }
+row.drop-above { box-shadow: inset 0 2px 0 0 %(ring)s; }
+row.drop-below { box-shadow: inset 0 -2px 0 0 %(ring)s; }
+row.drop-into { background: alpha(%(ring)s, 0.18); }
+.grp-name { font-weight: 800; font-size: 0.78em; letter-spacing: 0.06em; opacity: 0.8; }
+.grp-badge { font-size: 0.75em; font-weight: bold; color: %(ring)s; }
+.grp-count { font-size: 0.75em; opacity: 0.5; }
+.sidebar { background: alpha(currentColor, 0.035); }
+.note-row { padding: 6px 4px; }
+.note-meta { font-size: 0.8em; opacity: 0.6; }
+.note-unread { font-weight: bold; }
+.pill { font-size: 0.78em; font-weight: bold; padding: 0 6px; border-radius: 9px;
+        background: alpha(currentColor, 0.12); }
+.pill-plain { opacity: 0.8; }
+.pills flowboxchild { padding: 0; min-height: 0; background: none; }
+.ws-proc { font-size: 0.82em; font-family: monospace; opacity: 0.85; }
+.ws-progress { min-height: 4px; }
+.ws-progress trough, .ws-progress progress { min-height: 4px; border-radius: 2px; }
+.ws-progress.error progress { background: #e06c75; }
+.ws-progress.paused progress { background: #e5c07b; }
+.ws-plabel { font-size: 0.75em; opacity: 0.65; }
+.ws-log { font-size: 0.8em; }
+.log-info { opacity: 0.65; }
+.log-progress { color: #61afef; }
+.log-success { color: #98c379; }
+.log-warning { color: #e5c07b; }
+.log-error { color: #e06c75; }
+.grp-agg { font-size: 0.78em; font-weight: bold; }
+.preview { font-family: monospace; font-size: 8pt; }
+.preview-head { font-size: 0.8em; font-weight: bold; opacity: 0.7; }
+""" % {"ring": RING}
+for _name, _hex in GROUP_COLORS.items():
+    CSS += f".c-{_name} {{ color: {_hex}; }}\n.bar-{_name} {{ border-left-color: {_hex}; }}\n"
+
+
+def _valid_sid(sid):
+    return isinstance(sid, str) and re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid) is not None
+
+
+def resolve_color(c):
+    """A GROUP_COLORS name or #hex to #hex; None if neither."""
+    c = GROUP_COLORS.get(c or "", c or "")
+    return c if re.fullmatch(r"#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?", c) else None
+
+
+def rgba(hexstr):
+    c = Gdk.RGBA()
+    c.parse(hexstr)
+    return c
+
+
+def ago(t):
+    s = int(time.time() - t)
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    if s < 86400:
+        return f"{s // 3600}h ago"
+    return f"{s // 86400}d ago"
+
+
+# ----------------------------------------------------------- system probes ---
+def git_info(path):
+    """Return (branch, repo_root) for path, or (None, None)."""
+    d = path
+    while d and d != "/":
+        dotgit = os.path.join(d, ".git")
+        try:
+            if os.path.isfile(dotgit):  # worktree / submodule
+                with open(dotgit) as f:
+                    gd = f.read().strip().removeprefix("gitdir: ")
+                dotgit = gd if os.path.isabs(gd) else os.path.join(d, gd)
+            if os.path.isdir(dotgit):
+                with open(os.path.join(dotgit, "HEAD")) as f:
+                    head = f.read().strip()
+                br = head.removeprefix("ref: refs/heads/") if head.startswith("ref:") else head[:8]
+                return br, d
+        except OSError:
+            return None, None
+        d = os.path.dirname(d)
+    return None, None
+
+
+def proc_children():
+    kids = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(d))
+    return kids
+
+
+def descendants(pid, kids):
+    out = [pid]
+    i = 0
+    while i < len(out):
+        out.extend(kids.get(out[i], ()))
+        i += 1
+    return out
+
+
+SCRIPT_RUNNERS = {"python", "python3", "node", "bun", "deno", "ruby", "perl", "sh", "bash", "zsh"}
+
+
+def command_of(pid):
+    """A short display form of a process's command line, e.g. 'btop' or 'npm run dev'."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return None
+    if not argv:
+        return None
+    name, args = os.path.basename(argv[0]), argv[1:]
+    if name in SCRIPT_RUNNERS and args and not args[0].startswith("-"):
+        name, args = os.path.basename(args[0]), args[1:]
+    text = " ".join([name] + args)
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
+def comm_of(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def listening_inodes():
+    found = {}
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path) as f:
+                lines = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for ln in lines:
+            fields = ln.split()
+            if len(fields) > 9 and fields[3] == "0A":  # LISTEN
+                found[fields[9]] = int(fields[1].rsplit(":", 1)[1], 16)
+    return found
+
+
+def ports_for(pids, inodes):
+    ports = set()
+    for pid in pids:
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                link = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                continue
+            if link.startswith("socket:["):
+                port = inodes.get(link[8:-1])
+                if port:
+                    ports.add(port)
+    return sorted(ports)
+
+
+class PRCache:
+    """Looks up the pull request for a branch with `gh`, off the main thread."""
+
+    TTL = 120
+
+    def __init__(self, on_update):
+        self.on_update = on_update
+        self.cache = {}
+        self.pending = set()
+
+    def get(self, root, branch):
+        if not (GH and root and branch) or branch in ("main", "master"):
+            return None
+        key = (root, branch)
+        hit = self.cache.get(key)
+        if (not hit or time.time() - hit[0] > self.TTL) and key not in self.pending:
+            self.pending.add(key)
+            threading.Thread(target=self._fetch, args=(key,), daemon=True).start()
+        return hit[1] if hit else None
+
+    def _fetch(self, key):
+        root, branch = key
+        info = None
+        try:
+            r = subprocess.run([GH, "pr", "view", branch, "--json", "number,state,isDraft"],
+                               cwd=root, capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                info = json.loads(r.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+
+        def store():
+            self.cache[key] = (time.time(), info)
+            self.pending.discard(key)
+            self.on_update()
+            return False
+
+        GLib.idle_add(store)
+
+
+def pr_label(info):
+    if not info:
+        return None
+    state = "draft" if info.get("isDraft") else str(info.get("state", "")).lower()
+    return f"#{info.get('number')} {state}"
+
+
+# ------------------------------------------------------------------ panes ---
+class Pane:
+    """One terminal."""
+
+    def __init__(self, ws, cwd, run=None, claude_session=None):
+        self.ws = ws
+        # Claude Code session running here (from its hooks); resumed after a restart
+        self.claude_session = claude_session if _valid_sid(claude_session) else None
+        if self.claude_session and not run:
+            run = f"claude --resume {self.claude_session}"
+        self.id = uuid.uuid4().hex[:12]
+        self.pid = None
+        self.start_cwd = cwd if cwd and os.path.isdir(cwd) else HOME
+        self.unread_at = 0.0  # 0 means read
+        self.run = run
+        self.status = {}  # key -> {value, icon, color, priority, owner}: `maeve set-status`, agent hooks
+        self.osc_progress = None  # (hint, percent) from OSC 9;4
+        self.fg = None  # foreground command when it is not the shell, e.g. "btop"
+
+        t = Vte.Terminal()
+        t.set_font(Pango.FontDescription.from_string(FONT))
+        t.set_font_scale(ws.app.font_scale)
+        t.set_colors(rgba(FG), rgba(BG), [rgba(c) for c in PALETTE])
+        t.set_scrollback_lines(20000)
+        t.set_mouse_autohide(True)
+        t.set_hexpand(True)
+        t.set_vexpand(True)
+        self.term = t
+
+        self.frame = Gtk.ScrolledWindow(child=t, hexpand=True, vexpand=True)
+        self.frame.add_css_class("pane")
+        self.frame.pane = self
+
+        t.connect("child-exited", lambda *_: ws.close_pane(self))
+        t.connect("bell", lambda *_: ws.app.notify(self, "", "Bell"))
+        t.connect("window-title-changed", lambda *_: ws.refresh())
+        t.connect("termprop-changed", self._on_termprop)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", self._on_focus)
+        t.add_controller(focus)
+
+        env = [f"MAEVE_SURFACE={self.id}", f"MAEVE_SOCKET={SOCK}",
+               "TERM_PROGRAM=maeve", "COLORTERM=truecolor"]
+        if ws.app.wrap_dir:  # puts Maeve's `claude` wrapper first on PATH
+            env += [f"PATH={ws.app.wrap_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    f"MAEVE_CLAUDE_SETTINGS={ws.app.claude_settings}"]
+        t.spawn_async(Vte.PtyFlags.DEFAULT, self.start_cwd, [SHELL], env,
+                      GLib.SpawnFlags.DEFAULT, None, None, -1, None, self._on_spawned, None)
+
+    def _on_spawned(self, term, pid, error, *_):
+        if error:
+            print(f"maeve: could not start shell: {error}", file=sys.stderr)
+            return
+        self.pid = pid
+        if self.run:
+            term.feed_child((self.run + "\n").encode())
+
+    def _on_termprop(self, term, name):
+        if name in (Vte.TERMPROP_PROGRESS_HINT, Vte.TERMPROP_PROGRESS_VALUE):
+            ok, hint = term.get_termprop_int(Vte.TERMPROP_PROGRESS_HINT)
+            _, val = term.get_termprop_uint(Vte.TERMPROP_PROGRESS_VALUE)
+            self.osc_progress = (hint, min(int(val), 100)) if ok and hint else None
+            self.ws.refresh()
+
+    def foreground(self):
+        """What the pane is running in the foreground, or None at the shell prompt."""
+        pty = self.term.get_pty()
+        if not (self.pid and pty):
+            return None
+        try:
+            pg = os.tcgetpgrp(pty.get_fd())
+        except OSError:
+            return None
+        return command_of(pg) if pg > 0 and pg != self.pid else None
+
+    def snapshot(self, max_lines=26, max_cols=100):
+        """The text on screen right now, for the sidebar's hover preview."""
+        t = self.term
+        top = int(t.get_vadjustment().get_value())
+        text, _ = t.get_text_range_format(Vte.Format.TEXT, top, 0,
+                                          top + t.get_row_count() - 1, t.get_column_count())
+        lines = [ln.rstrip()[:max_cols] for ln in (text or "").split("\n")]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines[-max_lines:])
+
+    def _on_focus(self, *_):
+        self.ws.focused = self
+        self.ws.app.mark_read(self)
+
+    def cwd(self):
+        if self.pid:
+            try:
+                return os.readlink(f"/proc/{self.pid}/cwd")
+            except OSError:
+                pass
+        return self.start_cwd
+
+    def title(self):
+        return self.term.get_window_title() or ""
+
+    def hangup(self):
+        if self.pid:
+            try:
+                os.kill(self.pid, signal.SIGHUP)
+                return
+            except ProcessLookupError:
+                pass
+        self.ws.close_pane(self)
+
+
+# ------------------------------------------------------------- workspaces ---
+class Workspace:
+    """A sidebar entry holding a tree of split panes."""
+
+    def __init__(self, app, layout=None, cwd=None, name=None, run=None):
+        self.app = app
+        self.group = None
+        self.name = name
+        self.panes = []
+        self.focused = None
+        self.note = ""
+        self.ports = []
+        self.progress = None  # (fraction, label) from `maeve set-progress`
+        self.logs = []  # [{level, source, message, t}] from `maeve log`
+        self._pill_sig = None
+        self.root = Adw.Bin(hexpand=True, vexpand=True)
+        self._build_row()
+        self.root.set_child(self._build(layout or {"cwd": cwd or HOME}, run))
+        self.focused = self.panes[0]
+        self.refresh()
+
+    # layout <-> widgets
+    def _build(self, node, run=None):
+        if "split" in node:
+            orient = Gtk.Orientation.HORIZONTAL if node["split"] == "h" else Gtk.Orientation.VERTICAL
+            paned = self._paned(orient)
+            paned.set_start_child(self._build(node["a"], run))
+            paned.set_end_child(self._build(node["b"]))
+            self._set_ratio(paned, node.get("ratio", 0.5))
+            return paned
+        p = Pane(self, node.get("cwd"), run, node.get("claude"))
+        self.panes.append(p)
+        return p.frame
+
+    def serialize(self):
+        def ser(w):
+            if isinstance(w, Gtk.Paned):
+                horiz = w.get_orientation() == Gtk.Orientation.HORIZONTAL
+                size = w.get_width() if horiz else w.get_height()
+                ratio = w.get_position() / size if size > 0 else 0.5
+                return {"split": "h" if horiz else "v", "ratio": round(ratio, 3),
+                        "a": ser(w.get_start_child()), "b": ser(w.get_end_child())}
+            leaf = {"cwd": w.pane.cwd()}
+            if w.pane.claude_session:
+                leaf["claude"] = w.pane.claude_session
+            return leaf
+        return ser(self.root.get_child())
+
+    @staticmethod
+    def _paned(orient):
+        return Gtk.Paned(orientation=orient, wide_handle=True,
+                         resize_start_child=True, resize_end_child=True,
+                         shrink_start_child=False, shrink_end_child=False)
+
+    @staticmethod
+    def _set_ratio(paned, ratio):
+        tries = [0]
+
+        def apply():
+            horiz = paned.get_orientation() == Gtk.Orientation.HORIZONTAL
+            size = paned.get_width() if horiz else paned.get_height()
+            tries[0] += 1
+            if size <= 1 and tries[0] < 100:
+                return True
+            paned.set_position(int(size * ratio))
+            return False
+
+        GLib.timeout_add(20, apply)
+
+    # sidebar row
+    def _build_row(self):
+        self.row = Gtk.ListBoxRow()
+        self.row.ws = self
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.add_css_class("ws-row")
+        self.row_box = box
+        top = Gtk.Box(spacing=6)
+        self.lbl_title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_title.add_css_class("ws-title")
+        self.lbl_dot = Gtk.Label(label="●", visible=False)
+        self.lbl_dot.add_css_class("ws-dot")
+        top.append(self.lbl_title)
+        top.append(self.lbl_dot)
+        self.pills = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=2,
+                                 halign=Gtk.Align.START, max_children_per_line=6, can_target=False, can_focus=False, visible=False)
+        self.pills.add_css_class("pills")
+        self.lbl_meta = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_meta.add_css_class("ws-meta")
+        self.lbl_proc = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, visible=False)
+        self.lbl_proc.add_css_class("ws-proc")
+        self.prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, visible=False)
+        self.prog_bar = Gtk.ProgressBar(margin_top=2)
+        self.prog_bar.add_css_class("ws-progress")
+        self.prog_lbl = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.prog_lbl.add_css_class("ws-plabel")
+        self.prog_box.append(self.prog_bar)
+        self.prog_box.append(self.prog_lbl)
+        self.lbl_log = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, visible=False)
+        self.lbl_log.add_css_class("ws-log")
+        self.lbl_note = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, visible=False)
+        self.lbl_note.add_css_class("ws-note")
+        for w in (top, self.pills, self.lbl_meta, self.lbl_proc, self.prog_box, self.lbl_log, self.lbl_note):
+            box.append(w)
+        self.row.set_child(box)
+        self.row.set_has_tooltip(True)
+        self.row.connect("query-tooltip", self._on_tooltip)
+
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", self._on_click)
+        self.row.add_controller(click)
+
+        # drag this workspace to reorder it or move it to another group
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        src.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value("maeve-ws"))
+        src.connect("drag-begin", self._on_drag_begin)
+        src.connect("drag-end", lambda *_: self.app.end_drag())
+        self.row.add_controller(src)
+        self.app.add_drop_target(self.row, self.app.ws_drop_pos, self.app.drop_on_ws, self)
+
+    def _on_drag_begin(self, src, _drag):
+        self.app.drag_ws = self
+        src.set_icon(Gtk.WidgetPaintable.new(self.row), 0, 0)
+
+    def _on_click(self, gesture, n_press, x, y):
+        button = gesture.get_current_button()
+        if button == 3:
+            self.app.workspace_menu(self, x, y)
+        elif button == 1 and n_press == 2:
+            self.app.rename_workspace(self)
+
+    def _on_tooltip(self, _row, _x, _y, _kbd, tooltip):
+        """Hover preview: what is on screen in each pane, live."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        shown = sorted(self.panes, key=lambda p: p is not self.focused)[:4]
+        for p in shown:
+            if len(self.panes) > 1 or p.fg:
+                cwd = p.cwd().replace(HOME, "~", 1)
+                head = Gtk.Label(xalign=0, label=f"{p.fg}  ·  {cwd}" if p.fg else cwd)
+                head.add_css_class("preview-head")
+                box.append(head)
+            body = Gtk.Label(xalign=0, yalign=0, label=p.snapshot() or "(empty)")
+            body.add_css_class("preview")
+            box.append(body)
+        if len(self.panes) > len(shown):
+            box.append(Gtk.Label(xalign=0, label=f"+{len(self.panes) - len(shown)} more panes"))
+        tooltip.set_custom(box)
+        return True
+
+    def statuses(self):
+        """Every pane's status entries, highest priority first: [(pane, key, status)]."""
+        out = [(p, k, st) for p in self.panes for k, st in p.status.items()]
+        order = {p: i for i, p in enumerate(self.panes)}
+        out.sort(key=lambda e: (-e[2].get("priority", 0), order[e[0]], e[1]))
+        return out
+
+    def _refresh_pills(self):
+        entries = self.statuses()
+        sig = tuple((id(p), k, st["value"], st.get("icon"), st.get("color")) for p, k, st in entries)
+        if sig == self._pill_sig:
+            return
+        self._pill_sig = sig
+        self.pills.remove_all()
+        many = len(self.panes) > 1
+        for p, key, st in entries:
+            pill = Gtk.Box(spacing=4)
+            pill.add_css_class("pill")
+            cls = self.app.color_class(st.get("color"))
+            pill.add_css_class(cls or "pill-plain")
+            icon = st.get("icon")
+            if icon == "spinner":
+                pill.append(Adw.Spinner(width_request=10, height_request=10))
+            elif icon and len(icon) <= 2:  # a glyph such as "!" or an emoji
+                pill.append(Gtk.Label(label=icon))
+            elif icon:  # an icon name; skipped if the theme lacks it
+                theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+                name = next((n for n in (icon, f"{icon}-symbolic") if theme.has_icon(n)), None)
+                if name:
+                    pill.append(Gtk.Image(icon_name=name, pixel_size=11))
+            pill.append(Gtk.Label(label=st["value"]))
+            where = f" in {p.fg or os.path.basename(p.cwd())}" if many else ""
+            pill.set_tooltip_text(f"{key}: {st['value']}{where}")
+            self.pills.append(pill)
+        self.pills.set_visible(bool(entries))
+
+    def _refresh_progress(self):
+        prog = self.progress
+        hint = None
+        if prog is None:
+            osc = next((p.osc_progress for p in self.panes if p.osc_progress), None)
+            if osc:
+                hint, pct = osc
+                prog = (pct / 100, "")
+        self.prog_box.set_visible(prog is not None)
+        if prog is None:
+            return
+        for c in ("error", "paused"):
+            self.prog_bar.remove_css_class(c)
+        if hint == int(Vte.ProgressHint.ERROR):
+            self.prog_bar.add_css_class("error")
+        elif hint == int(Vte.ProgressHint.PAUSED):
+            self.prog_bar.add_css_class("paused")
+        if hint == int(Vte.ProgressHint.INDETERMINATE):
+            self.prog_bar.pulse()
+        else:
+            self.prog_bar.set_fraction(max(0.0, min(1.0, prog[0])))
+        self.prog_lbl.set_label(prog[1])
+        self.prog_lbl.set_visible(bool(prog[1]))
+
+    def _refresh_log(self):
+        if not self.logs:
+            self.lbl_log.set_visible(False)
+            return
+        e = self.logs[-1]
+        for lv in LOG_LEVELS:
+            self.lbl_log.remove_css_class(f"log-{lv}")
+        self.lbl_log.add_css_class(f"log-{e['level']}")
+        self.lbl_log.set_label(f"{e['source']}: {e['message']}" if e["source"] else e["message"])
+        self.lbl_log.set_tooltip_text("\n".join(
+            f"{ago(x['t'])}  [{x['level']}] {x['source'] + ': ' if x['source'] else ''}{x['message']}"
+            for x in self.logs[-10:]))
+        self.lbl_log.set_visible(True)
+
+    @property
+    def unread(self):
+        return any(p.unread_at for p in self.panes)
+
+    def display_name(self):
+        if self.name:
+            return self.name
+        p = self.focused or (self.panes[0] if self.panes else None)
+        cwd = p.cwd() if p else None
+        return os.path.basename(cwd) if cwd and cwd != HOME else "~"
+
+    def refresh(self):
+        p = self.focused or (self.panes[0] if self.panes else None)
+        cwd = p.cwd() if p else None
+        self.lbl_title.set_label(self.display_name())
+        parts = []
+        if cwd:
+            branch, root = git_info(cwd)
+            if branch:
+                parts.append(f"⎇ {branch}")
+                pr = pr_label(self.app.prs.get(root, branch))
+                if pr:
+                    parts.append(pr)
+            elif cwd != HOME:
+                parts.append(cwd.replace(HOME, "~", 1))
+        if self.ports:
+            parts.append(" ".join(f":{port}" for port in self.ports[:4]))
+        if len(self.panes) > 1:
+            parts.append(f"{len(self.panes)} panes")
+        if not parts and p and p.title():
+            parts.append(p.title())
+        self.lbl_meta.set_label("  ·  ".join(parts))
+        self.lbl_meta.set_visible(bool(parts))
+        # what each pane is running, unless an agent's status pill already says it
+        cmds = [p.fg for p in self.panes if p.fg and p.fg.split()[0] not in p.status]
+        self.lbl_proc.set_label("  ".join(f"▸ {c}" for c in cmds))
+        self.lbl_proc.set_visible(bool(cmds))
+        self._refresh_pills()
+        self._refresh_progress()
+        self._refresh_log()
+        self.lbl_note.set_label(self.note)
+        self.lbl_note.set_visible(bool(self.note) and self.unread)
+        self.lbl_dot.set_visible(self.unread)
+        for c in GROUP_COLORS:
+            self.row_box.remove_css_class(f"bar-{c}")
+        if self.group and self.group.name is not None:
+            self.row_box.add_css_class(f"bar-{self.group.color}")
+
+    # splits
+    def split(self, orient):
+        p = self.focused or self.panes[-1]
+        old = p.frame
+        parent = old.get_parent()
+        new = Pane(self, p.cwd())
+        self.panes.append(new)
+        paned = self._paned(orient)
+        _swap(parent, old, paned)
+        paned.set_start_child(old)
+        paned.set_end_child(new.frame)
+        self._set_ratio(paned, 0.5)
+        new.term.grab_focus()
+        self.refresh()
+
+    def close_pane(self, p):
+        if self.app.quitting or p not in self.panes:
+            return
+        self.panes.remove(p)
+        self.app.forget_pane(p)
+        parent = p.frame.get_parent()
+        if isinstance(parent, Gtk.Paned):
+            sibling = parent.get_end_child() if parent.get_start_child() is p.frame else parent.get_start_child()
+            parent.set_start_child(None)
+            parent.set_end_child(None)
+            _swap(parent.get_parent(), parent, sibling)
+            self.focused = self.panes[-1]
+            self.focused.term.grab_focus()
+            self.refresh()
+        else:
+            self.app.remove_workspace(self)
+
+    def close(self):
+        for p in list(self.panes):
+            p.hangup()
+
+    def focus_direction(self, dx, dy):
+        cur = self.focused
+        if not cur:
+            return
+
+        def bounds(p):
+            ok, r = p.frame.compute_bounds(self.root)
+            return (r.get_x(), r.get_y(), r.get_width(), r.get_height()) if ok else None
+
+        cb = bounds(cur)
+        if not cb:
+            return
+        cx, cy = cb[0] + cb[2] / 2, cb[1] + cb[3] / 2
+        best, best_d = None, None
+        for p in self.panes:
+            if p is cur:
+                continue
+            b = bounds(p)
+            if not b:
+                continue
+            if dx > 0 and b[0] < cb[0] + cb[2] - 1:
+                continue
+            if dx < 0 and b[0] + b[2] > cb[0] + 1:
+                continue
+            if dy > 0 and b[1] < cb[1] + cb[3] - 1:
+                continue
+            if dy < 0 and b[1] + b[3] > cb[1] + 1:
+                continue
+            d = (b[0] + b[2] / 2 - cx) ** 2 + (b[1] + b[3] / 2 - cy) ** 2
+            if best_d is None or d < best_d:
+                best, best_d = p, d
+        if best:
+            best.term.grab_focus()
+
+
+def _swap(parent, old, new):
+    if isinstance(parent, Gtk.Paned):
+        if parent.get_start_child() is old:
+            parent.set_start_child(new)
+        else:
+            parent.set_end_child(new)
+    else:
+        parent.set_child(new)
+
+
+# ----------------------------------------------------------------- groups ---
+class Group:
+    """A named, coloured, collapsible set of workspaces. name=None is the
+    ungrouped section at the top of the sidebar, which has no header."""
+
+    def __init__(self, app, name, color="blue", collapsed=False):
+        self.app = app
+        self.name = name
+        self.color = color if color in GROUP_COLORS else "blue"
+        self.collapsed = collapsed
+        self.workspaces = []
+        self.row = None
+        if name is not None:
+            self._build_row()
+
+    def _build_row(self):
+        self.row = Gtk.ListBoxRow(selectable=False, activatable=False)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        outer.add_css_class("grp-row")
+        box = Gtk.Box(spacing=6)
+        outer.append(box)
+        self.chev = Gtk.Image(pixel_size=12)
+        self.dot = Gtk.Label(label="●")
+        self.lbl = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl.add_css_class("grp-name")
+        self.count = Gtk.Label()
+        self.count.add_css_class("grp-count")
+        self.badge = Gtk.Label()
+        self.badge.add_css_class("grp-badge")
+        self.agg = Gtk.Label(xalign=0, wrap=True, margin_start=18, visible=False)
+        self.agg.add_css_class("grp-agg")
+        self._agg_sig = None
+        for w in (self.chev, self.dot, self.lbl, self.badge, self.count):
+            box.append(w)
+        outer.append(self.agg)
+        self.row.set_child(outer)
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", self._on_click)
+        self.row.add_controller(click)
+        self.app.add_drop_target(self.row, lambda _row, _y: "into", self.app.drop_on_group, self)
+        self.refresh()
+
+    def _on_click(self, gesture, n_press, x, y):
+        button = gesture.get_current_button()
+        if button == 3:
+            self.app.group_menu(self, x, y)
+        elif button == 1 and n_press == 2:
+            self.app.rename_group(self)
+        elif button == 1:
+            self.app.toggle_group(self)
+
+    def refresh(self):
+        if not self.row:
+            return
+        self.chev.set_from_icon_name("pan-end-symbolic" if self.collapsed else "pan-down-symbolic")
+        for c in GROUP_COLORS:
+            self.dot.remove_css_class(f"c-{c}")
+        self.dot.add_css_class(f"c-{self.color}")
+        self.lbl.set_label(self.name.upper())
+        unread = sum(1 for ws in self.workspaces if ws.unread)
+        self.badge.set_label(f"● {unread}" if unread else "")
+        self.badge.set_visible(bool(unread))
+        self.count.set_label(str(len(self.workspaces)))
+        # collapsed: agent statuses across the group, e.g. "2 Running" "1 Waiting"
+        counts = {}
+        for ws in self.workspaces:
+            for _p, _k, st in ws.statuses():
+                key = (st["value"], st.get("color"))
+                counts[key] = counts.get(key, 0) + 1
+        sig = tuple(sorted(counts.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))) if self.collapsed else ()
+        if sig != self._agg_sig:
+            self._agg_sig = sig
+            parts = []
+            for (value, color), n in sig:
+                text = GLib.markup_escape_text(f"● {n} {value}".replace(" ", "\u00a0"))  # wrap between entries only
+                hexc = resolve_color(color)
+                parts.append(f"<span foreground='{hexc}'>{text}</span>" if hexc else text)
+            self.agg.set_markup("   ".join(parts))
+            self.agg.set_tooltip_text(", ".join(f"{n} {v}" for (v, _c), n in sig))
+            self.agg.set_visible(bool(sig))
+
+
+# -------------------------------------------------------------------- app ---
+class Maeve(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.win = None
+        self.groups = []
+        self.cur = None
+        self.notes = []
+        self.quitting = False
+        self.font_scale = 1.0
+        self._rebuilding = False
+        self._ticks = 0
+        self.prs = PRCache(lambda: self._refresh_all())
+        self.wrap_dir = None
+        self.claude_settings = None
+        self._color_css = Gtk.CssProvider()
+        self._color_rules = {}
+
+    # ---------------- lifecycle
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        display = Gdk.Display.get_default()
+        css = Gtk.CssProvider()
+        css.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_display(display, self._color_css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self._install_claude_wrapper()
+        Gtk.IconTheme.get_for_display(display).add_search_path(os.path.join(HERE, "icons"))
+        Gtk.Window.set_default_icon_name(APP_ID)
+        self._serve()
+
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        self.groups = [Group(self, None)]
+        win = Adw.ApplicationWindow(application=self, title="Maeve",
+                                    default_width=1300, default_height=820)
+        self.win = win
+        win.connect("close-request", self._on_close)
+        win.connect("notify::is-active", lambda *_: self._on_window_active())
+
+        header = Adw.HeaderBar()
+        self.title = Adw.WindowTitle(title="Maeve")
+        header.set_title_widget(self.title)
+
+        def button(icon, tip, cb):
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip)
+            b.connect("clicked", lambda *_: cb())
+            return b
+
+        header.pack_start(button("maeve-sidebar-symbolic", "Toggle sidebar (Ctrl+Shift+B)", self.toggle_sidebar))
+        header.pack_start(button("list-add-symbolic", "New workspace (Ctrl+Shift+T)", self.new_workspace))
+        header.pack_start(button("folder-new-symbolic", "New group (Ctrl+Shift+G)",
+                                 lambda: self.new_group(with_ws=self.cur)))
+
+        self.bell = Gtk.MenuButton(tooltip_text="Notifications (Ctrl+Shift+I)")
+        bell_box = Gtk.Box(spacing=4)
+        bell_box.append(Gtk.Image(icon_name="maeve-bell-symbolic"))
+        self.bell_count = Gtk.Label(visible=False)
+        self.bell_count.add_css_class("grp-badge")
+        bell_box.append(self.bell_count)
+        self.bell.set_child(bell_box)
+        self.bell_pop = Gtk.Popover()
+        self.bell.set_popover(self.bell_pop)
+        self.bell_pop.connect("show", lambda *_: self._fill_note_panel())
+        header.pack_end(self.bell)
+        header.pack_end(button("maeve-split-down-symbolic", "Split down (Ctrl+Shift+E)",
+                               lambda: self.cur and self.cur.split(Gtk.Orientation.VERTICAL)))
+        header.pack_end(button("maeve-split-right-symbolic", "Split right (Ctrl+Shift+D)",
+                               lambda: self.cur and self.cur.split(Gtk.Orientation.HORIZONTAL)))
+
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.listbox.add_css_class("navigation-sidebar")
+        self.listbox.connect("row-selected", self._on_row_selected)
+        self.add_drop_target(self.listbox, lambda _w, _y: "into", self.drop_on_ungrouped, None)
+        self.side = Gtk.ScrolledWindow(child=self.listbox, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.side.add_css_class("sidebar")
+
+        self.stack = Gtk.Stack(hexpand=True, vexpand=True)
+        self.split = Gtk.Paned(start_child=self.side, end_child=self.stack, position=250,
+                               shrink_start_child=False, resize_start_child=False)
+
+        view = Adw.ToolbarView(content=self.split)
+        view.add_top_bar(header)
+        win.set_content(view)
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        win.add_controller(keys)
+
+        if not self._restore():
+            start = os.getcwd()
+            self.new_workspace(cwd=start if start != "/" else HOME)
+        GLib.timeout_add_seconds(1, self._tick)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # logout / kill: save first
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, self._on_signal)
+        win.present()
+
+    def color_class(self, color):
+        """A CSS class for a status colour (name or #hex), added on first use."""
+        hexc = resolve_color(color)
+        if not hexc:
+            return None
+        name = f"pc-{hexc[1:].lower()}"
+        if name not in self._color_rules:
+            self._color_rules[name] = f".{name} {{ color: {hexc}; background: alpha({hexc}, 0.16); }}"
+            self._color_css.load_from_string("\n".join(self._color_rules.values()))
+        return name
+
+    def _install_claude_wrapper(self):
+        """Like cmux's Claude integration: `claude` inside Maeve runs with extra hooks
+        (passed by --settings, so ~/.claude/settings.json is untouched) that report
+        Running / Needs input / Waiting to the sidebar."""
+        if os.environ.get("MAEVE_CLAUDE_HOOKS") == "0":
+            return
+        try:
+            wrap_dir = os.path.join(RUNTIME_DIR, "maeve-bin")
+            os.makedirs(wrap_dir, mode=0o700, exist_ok=True)
+            hook = f"{shlex.quote(os.path.realpath(__file__))} claude-hook --surface __MAEVE_SURFACE__ " \
+                   f"--socket {shlex.quote(SOCK)}"
+            events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+                      "Notification", "Stop", "SessionEnd")
+            settings = {"hooks": {ev: [{"hooks": [{"type": "command", "command": hook, "timeout": 5}]}]
+                                  for ev in events}}
+            self.claude_settings = os.path.join(wrap_dir, "claude-settings.json")
+            with open(self.claude_settings, "w") as f:
+                json.dump(settings, f)
+            script = os.path.join(wrap_dir, "claude")
+            with open(script, "w") as f:
+                f.write("""#!/bin/sh
+# Maeve's claude wrapper: runs the real claude with hooks that show its status
+# (Running / Needs input / Waiting) in Maeve's sidebar. MAEVE_CLAUDE_HOOKS=0 skips them.
+here=$(cd "$(dirname "$0")" && pwd)
+real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -); command -v claude)
+if [ -z "$real" ]; then echo "claude: command not found" >&2; exit 127; fi
+case "$MAEVE_SURFACE" in *[!0-9a-f]*|"") exec "$real" "$@";; esac
+if [ "$MAEVE_CLAUDE_HOOKS" != 0 ] && [ -r "$MAEVE_CLAUDE_SETTINGS" ]; then
+  exec "$real" --settings "$(sed "s/__MAEVE_SURFACE__/$MAEVE_SURFACE/g" "$MAEVE_CLAUDE_SETTINGS")" "$@"
+fi
+exec "$real" "$@"
+""")
+            os.chmod(script, 0o755)
+            self.wrap_dir = wrap_dir
+        except OSError as e:
+            print(f"maeve: could not set up the claude wrapper: {e}", file=sys.stderr)
+
+    def _on_signal(self, *_):
+        self.save_session()
+        self.quitting = True
+        self.quit()
+        return False
+
+    def _on_close(self, *_):
+        self.save_session()
+        self.quitting = True
+        return False
+
+    # ---------------- session
+    def all_ws(self):
+        return [ws for g in self.groups for ws in g.workspaces]
+
+    def save_session(self):
+        if self.quitting or not self.win:
+            return
+        all_ws = self.all_ws()
+        data = {
+            "version": 1,
+            "selected": all_ws.index(self.cur) if self.cur in all_ws else 0,
+            "sidebar_width": self.split.get_position(),
+            "sidebar_visible": self.side.get_visible(),
+            "font_scale": self.font_scale,
+            "groups": [{"name": g.name, "color": g.color, "collapsed": g.collapsed,
+                        "workspaces": [{"name": ws.name, "layout": ws.serialize()} for ws in g.workspaces]}
+                       for g in self.groups],
+        }
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            tmp = SESSION + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=1)
+            os.replace(tmp, SESSION)
+        except OSError as e:
+            print(f"maeve: could not save session: {e}", file=sys.stderr)
+
+    def _restore(self):
+        try:
+            with open(SESSION) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return False
+        if not any(g.get("workspaces") for g in data.get("groups", [])):
+            return False
+        self.font_scale = float(data.get("font_scale", 1.0))
+        self.split.set_position(int(data.get("sidebar_width", 250)))
+        self.side.set_visible(bool(data.get("sidebar_visible", True)))
+        for gd in data["groups"]:
+            if gd.get("name") is None:
+                g = self.groups[0]
+            else:
+                g = Group(self, gd["name"], gd.get("color", "blue"), gd.get("collapsed", False))
+                self.groups.append(g)
+            for wd in gd.get("workspaces", []):
+                try:
+                    ws = Workspace(self, layout=wd.get("layout"), name=wd.get("name"))
+                except (KeyError, TypeError):
+                    continue
+                ws.group = g
+                g.workspaces.append(ws)
+                self.stack.add_child(ws.root)
+        all_ws = self.all_ws()
+        if not all_ws:
+            return False
+        sel = all_ws[min(int(data.get("selected", 0)), len(all_ws) - 1)]
+        self.rebuild_sidebar()
+        self.select_ws(sel)
+        return True
+
+    # ---------------- sidebar
+    def rebuild_sidebar(self):
+        self._rebuilding = True
+        while (row := self.listbox.get_row_at_index(0)) is not None:
+            self.listbox.remove(row)
+        for g in self.groups:
+            if g.row:
+                self.listbox.append(g.row)
+            if g.row is None or not g.collapsed:
+                for ws in g.workspaces:
+                    self.listbox.append(ws.row)
+            g.refresh()
+            for ws in g.workspaces:
+                ws.refresh()
+        if self.cur and self.cur.row.get_parent() is self.listbox:
+            self.listbox.select_row(self.cur.row)
+        else:
+            self.listbox.unselect_all()
+        self._rebuilding = False
+        if self.win and self.win.get_focus() is None and self.cur and self.cur.focused:
+            self.cur.focused.term.grab_focus()
+
+    def _refresh_all(self):
+        for g in self.groups:
+            for ws in g.workspaces:
+                ws.refresh()
+            g.refresh()
+        if self.cur:
+            self.title.set_subtitle(self.cur.display_name())
+        unread = sum(1 for n in self.notes if not n["read"])
+        self.bell_count.set_label(str(unread))
+        self.bell_count.set_visible(bool(unread))
+
+    def _on_row_selected(self, _lb, row):
+        if self._rebuilding or not row or not hasattr(row, "ws"):
+            return
+        self._show(row.ws)
+
+    def _show(self, ws):
+        self.cur = ws
+        self.stack.set_visible_child(ws.root)
+        self.title.set_subtitle(ws.display_name())
+        target = ws.focused or ws.panes[0]
+        GLib.idle_add(lambda: target.term.grab_focus() and False)
+
+    def select_ws(self, ws):
+        if ws.group and ws.group.collapsed:
+            ws.group.collapsed = False
+            self.cur = ws
+            self.rebuild_sidebar()
+        self.listbox.select_row(ws.row)
+        self._show(ws)
+
+    def toggle_sidebar(self):
+        self.side.set_visible(not self.side.get_visible())
+
+    # ---------------- workspaces
+    def new_workspace(self, cwd=None, group=None, name=None, run=None):
+        if cwd is None:
+            cwd = (self.cur.focused.cwd() if self.cur and self.cur.focused else None) or HOME
+        group = group or (self.cur.group if self.cur else self.groups[0])
+        ws = Workspace(self, cwd=cwd, name=name, run=run)
+        ws.group = group
+        if self.cur in group.workspaces:
+            group.workspaces.insert(group.workspaces.index(self.cur) + 1, ws)
+        else:
+            group.workspaces.append(ws)
+        self.stack.add_child(ws.root)
+        self.cur = ws
+        self.rebuild_sidebar()
+        self.select_ws(ws)
+        return ws
+
+    def remove_workspace(self, ws):
+        order = self.all_ws()
+        idx = order.index(ws)
+        ws.group.workspaces.remove(ws)
+        self.stack.remove(ws.root)
+        rest = self.all_ws()
+        if not rest:
+            self.save_session()
+            self.quitting = True
+            self.win.close()
+            return
+        if self.cur is ws:
+            self.cur = rest[min(idx, len(rest) - 1)]
+        self.rebuild_sidebar()
+        self.select_ws(self.cur)
+
+    def move_ws(self, ws, delta):
+        lst = ws.group.workspaces
+        i = lst.index(ws)
+        j = i + delta
+        if 0 <= j < len(lst):
+            lst[i], lst[j] = lst[j], lst[i]
+            self.rebuild_sidebar()
+            return
+        # past the end of its group: hop into the neighbouring group
+        gi = self.groups.index(ws.group) + (1 if delta > 0 else -1)
+        if 0 <= gi < len(self.groups):
+            target = self.groups[gi]
+            lst.remove(ws)
+            if delta > 0:
+                target.workspaces.insert(0, ws)
+            else:
+                target.workspaces.append(ws)
+            ws.group = target
+            target.collapsed = False
+            self.rebuild_sidebar()
+
+    # ---------------- drag and drop
+    drag_ws = None
+
+    def add_drop_target(self, widget, pos_fn, drop_fn, subject):
+        """pos_fn(widget, y) -> 'above' | 'below' | 'into' picks the indicator;
+        drop_fn(subject, pos) performs the move."""
+        dt = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+        dt.set_preload(False)
+        state = {"pos": None}
+
+        def show(pos):
+            for c in ("drop-above", "drop-below", "drop-into"):
+                widget.remove_css_class(c)
+            if pos:
+                widget.add_css_class(f"drop-{pos}")
+            state["pos"] = pos
+
+        def motion(_dt, _x, y):
+            ws = self.drag_ws
+            if ws is None or ws is subject:
+                show(None)
+                return 0
+            show(pos_fn(widget, y))
+            return Gdk.DragAction.MOVE
+
+        def drop(_dt, _value, _x, y):
+            pos = pos_fn(widget, y)
+            show(None)
+            ws = self.drag_ws
+            if ws is None or ws is subject:
+                return False
+            drop_fn(ws, subject, pos)
+            return True
+
+        dt.connect("motion", motion)
+        dt.connect("leave", lambda *_: show(None))
+        dt.connect("drop", drop)
+        widget.add_controller(dt)
+
+    def ws_drop_pos(self, row, y):
+        return "above" if y < row.get_height() / 2 else "below"
+
+    def drop_on_ws(self, ws, target, pos):
+        self.place_ws(ws, target.group, target, after=(pos == "below"))
+
+    def drop_on_group(self, ws, group, _pos):
+        self.place_ws(ws, group)
+
+    def drop_on_ungrouped(self, ws, _subject, _pos):
+        self.place_ws(ws, self.groups[0])
+
+    def end_drag(self):
+        self.drag_ws = None
+
+    def place_ws(self, ws, group, target=None, after=False):
+        """Move ws into group, next to target (or at the end if no target)."""
+        ws.group.workspaces.remove(ws)
+        lst = group.workspaces
+        if target is not None and target in lst:
+            lst.insert(lst.index(target) + (1 if after else 0), ws)
+        else:
+            lst.append(ws)
+        ws.group = group
+        group.collapsed = False
+        self.drag_ws = None
+        self.rebuild_sidebar()
+
+    def move_ws_to_group(self, ws, group):
+        if ws.group is group:
+            return
+        ws.group.workspaces.remove(ws)
+        group.workspaces.append(ws)
+        ws.group = group
+        group.collapsed = False
+        self.rebuild_sidebar()
+
+    def rename_workspace(self, ws):
+        self._prompt(ws.row, "Workspace name", ws.name or ws.display_name(),
+                     lambda text: (setattr(ws, "name", text or None), self._refresh_all()))
+
+    def workspace_menu(self, ws, x, y):
+        items = [
+            ("Rename…", lambda: self.rename_workspace(ws)),
+            ("New workspace here", lambda: self.new_workspace(group=ws.group)),
+            None,
+            ("Move up", lambda: self.move_ws(ws, -1)),
+            ("Move down", lambda: self.move_ws(ws, 1)),
+        ]
+        for g in self.groups:
+            if g is not ws.group:
+                label = "Remove from group" if g.name is None else f"Move to “{g.name}”"
+                items.append((label, lambda g=g: self.move_ws_to_group(ws, g)))
+        items.append(("Move to new group…", lambda: self.new_group(with_ws=ws)))
+        items += [
+            None,
+            ("Mark read", lambda: [self.mark_read(p) for p in ws.panes]),
+            ("Close workspace", ws.close),
+        ]
+        self._popup(ws.row, items, x, y)
+
+    # ---------------- groups
+    def new_group(self, name=None, with_ws=None, color=None):
+        used = {g.color for g in self.groups if g.name is not None}
+        color = color or next((c for c in GROUP_COLORS if c not in used), "blue")
+        g = Group(self, name or f"Group {len(self.groups)}", color)
+        self.groups.append(g)
+        if with_ws:
+            self.move_ws_to_group(with_ws, g)
+        else:
+            self.rebuild_sidebar()
+        if name is None:
+            GLib.idle_add(lambda: self.rename_group(g) and False)
+        return g
+
+    def find_group(self, name, create=True):
+        for g in self.groups:
+            if g.name is not None and g.name.lower() == name.lower():
+                return g
+        return self.new_group(name=name) if create else None
+
+    def rename_group(self, g):
+        self._prompt(g.row, "Group name", g.name,
+                     lambda text: text and (setattr(g, "name", text), g.refresh()))
+
+    def toggle_group(self, g):
+        g.collapsed = not g.collapsed
+        self.rebuild_sidebar()
+
+    def delete_group(self, g):
+        loose = self.groups[0]
+        for ws in g.workspaces:
+            ws.group = loose
+            loose.workspaces.append(ws)
+        self.groups.remove(g)
+        self.rebuild_sidebar()
+
+    def group_menu(self, g, x, y):
+        def colours(pop):
+            row = Gtk.Box(spacing=2, margin_top=4, margin_bottom=4)
+            for c in GROUP_COLORS:
+                b = Gtk.Button(label="●", tooltip_text=c)
+                b.add_css_class("flat")
+                b.add_css_class(f"c-{c}")
+                b.connect("clicked", lambda _b, c=c: (setattr(g, "color", c), pop.popdown(),
+                                                      self._refresh_all()))
+                row.append(b)
+            return row
+
+        items = [
+            ("Rename…", lambda: self.rename_group(g)),
+            colours,
+            None,
+            ("New workspace in group", lambda: self.new_workspace(group=g)),
+            ("Expand" if g.collapsed else "Collapse", lambda: self.toggle_group(g)),
+            ("Mark all read", lambda: [self.mark_read(p) for ws in g.workspaces for p in ws.panes]),
+            None,
+            ("Move group up", lambda: self._move_group(g, -1)),
+            ("Move group down", lambda: self._move_group(g, 1)),
+            ("Ungroup (keep workspaces)", lambda: self.delete_group(g)),
+        ]
+        self._popup(g.row, items, x, y)
+
+    def _move_group(self, g, delta):
+        i = self.groups.index(g)
+        j = i + delta
+        if 1 <= j < len(self.groups):  # index 0 is the ungrouped section
+            self.groups[i], self.groups[j] = self.groups[j], self.groups[i]
+            self.rebuild_sidebar()
+
+    # ---------------- small popovers
+    def _popup(self, parent, items, x=None, y=None):
+        pop = Gtk.Popover(has_arrow=False)
+        pop.set_parent(parent)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for item in items:
+            if item is None:
+                box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
+            elif callable(item):
+                box.append(item(pop))
+            else:
+                label, cb = item
+                b = Gtk.Button(label=label)
+                b.add_css_class("flat")
+                b.get_child().set_xalign(0)
+                b.connect("clicked", lambda _b, cb=cb: (pop.popdown(), cb()))
+                box.append(b)
+        pop.set_child(box)
+        if x is not None:
+            rect = Gdk.Rectangle()
+            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+            pop.set_pointing_to(rect)
+        pop.connect("closed", lambda p: GLib.idle_add(lambda: p.unparent() and False))
+        pop.popup()
+
+    def _prompt(self, parent, placeholder, initial, cb):
+        if parent is None or parent.get_root() is None:
+            return
+        pop = Gtk.Popover()
+        pop.set_parent(parent)
+        entry = Gtk.Entry(text=initial or "", placeholder_text=placeholder, width_chars=24)
+
+        def done(*_):
+            cb(entry.get_text().strip())
+            pop.popdown()
+
+        entry.connect("activate", done)
+        pop.set_child(entry)
+
+        def closed(p):
+            GLib.idle_add(lambda: p.unparent() and False)
+            if self.cur and self.cur.focused:
+                GLib.idle_add(lambda: self.cur.focused.term.grab_focus() and False)
+
+        pop.connect("closed", closed)
+        pop.popup()
+        entry.grab_focus()
+        entry.select_region(0, -1)
+
+    # ---------------- notifications
+    def notify(self, pane, title, body):
+        ws = pane.ws
+        ws.note = body
+        seeing_it = (self.win and self.win.is_active() and self.cur is ws and pane.term.has_focus())
+        if not seeing_it:
+            pane.unread_at = time.time()
+            pane.frame.add_css_class("unread")
+            self.notes.insert(0, {"pane": pane, "title": title, "body": body,
+                                  "t": pane.unread_at, "read": False})
+            del self.notes[200:]
+            if not (self.win and self.win.is_active()):
+                try:
+                    subprocess.Popen(["notify-send", "-a", "Maeve", "-i", APP_ID,
+                                      title or ws.display_name(), f"{ws.display_name()}: {body}"])
+                except OSError:
+                    pass
+        self._refresh_all()
+
+    def mark_read(self, pane):
+        if pane.unread_at:
+            pane.unread_at = 0.0
+            pane.frame.remove_css_class("unread")
+        for n in self.notes:
+            if n["pane"] is pane:
+                n["read"] = True
+        self._refresh_all()
+
+    def forget_pane(self, pane):
+        self.notes = [n for n in self.notes if n["pane"] is not pane]
+
+    def focus_pane(self, pane):
+        pane.ws.focused = pane
+        self.select_ws(pane.ws)
+        GLib.idle_add(lambda: pane.term.grab_focus() and False)
+
+    def jump_to_unread(self):
+        latest = max((p for ws in self.all_ws() for p in ws.panes if p.unread_at),
+                     key=lambda p: p.unread_at, default=None)
+        if latest:
+            self.focus_pane(latest)
+
+    def _fill_note_panel(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, width_request=360)
+        head = Gtk.Box(spacing=6, margin_bottom=4)
+        t = Gtk.Label(label="Notifications", xalign=0, hexpand=True)
+        t.add_css_class("heading")
+        head.append(t)
+
+        def mark_all():
+            for n in self.notes:
+                if not n["read"]:
+                    self.mark_read(n["pane"])
+            self._fill_note_panel()
+
+        def clear():
+            self.notes.clear()
+            self._refresh_all()
+            self._fill_note_panel()
+
+        for label, cb in (("Mark all read", mark_all), ("Clear", clear)):
+            b = Gtk.Button(label=label)
+            b.add_css_class("flat")
+            b.connect("clicked", lambda _b, cb=cb: cb())
+            head.append(b)
+        box.append(head)
+
+        lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        if not self.notes:
+            lst.append(Gtk.Label(label="Nothing yet. Agents that need you show up here.",
+                                 margin_top=12, margin_bottom=12, wrap=True))
+        for n in self.notes[:60]:
+            pane = n["pane"]
+            b = Gtk.Button()
+            b.add_css_class("flat")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            inner.add_css_class("note-row")
+            meta = Gtk.Label(xalign=0, label=f"{'● ' if not n['read'] else ''}{pane.ws.display_name()}"
+                                             f"{' · ' + n['title'] if n['title'] else ''} · {ago(n['t'])}")
+            meta.add_css_class("note-meta")
+            body = Gtk.Label(xalign=0, label=n["body"], wrap=True, max_width_chars=48)
+            if not n["read"]:
+                body.add_css_class("note-unread")
+            inner.append(meta)
+            inner.append(body)
+            b.set_child(inner)
+            b.connect("clicked", lambda _b, p=pane: (self.bell_pop.popdown(), self.focus_pane(p)))
+            lst.append(b)
+        scroll = Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=480,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        box.append(scroll)
+        self.bell_pop.set_child(box)
+
+    def _on_window_active(self):
+        ws = self.cur
+        if self.win.is_active() and ws and ws.focused and ws.focused.term.has_focus():
+            self.mark_read(ws.focused)
+
+    # ---------------- periodic refresh: foreground commands every second;
+    # cwd, branch, PRs, ports and agent liveness every 3s; autosave every 30s
+    def _tick(self):
+        if self.quitting:
+            return False
+        self._ticks += 1
+        changed = False
+        for ws in self.all_ws():
+            for p in ws.panes:
+                fg = p.foreground()
+                if fg != p.fg:
+                    p.fg, changed = fg, True
+                if p.osc_progress and p.osc_progress[0] == int(Vte.ProgressHint.INDETERMINATE):
+                    ws.prog_bar.pulse()
+        if self._ticks % 3 == 0:
+            try:
+                kids = proc_children()
+                inodes = listening_inodes()
+                for ws in self.all_ws():
+                    pids = []
+                    for p in ws.panes:
+                        if not p.pid:
+                            continue
+                        mine = descendants(p.pid, kids)
+                        pids += mine
+                        # an agent that died without SessionEnd leaves no stale pill
+                        owners = {st.get("owner") for st in p.status.values()} - {None}
+                        if owners:
+                            alive = {comm_of(d) for d in mine}
+                            for k in [k for k, st in p.status.items() if st.get("owner") and st["owner"] not in alive]:
+                                del p.status[k]
+                    ws.ports = ports_for(pids, inodes)
+            except OSError:
+                pass
+            changed = True
+        if changed:
+            self._refresh_all()
+        if self._ticks % 30 == 0:
+            self.save_session()
+        return True
+
+    # ---------------- socket for the `maeve` CLI and Claude Code hooks
+    def _serve(self):
+        os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
+        try:
+            os.unlink(SOCK)
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(SOCK)
+        os.chmod(SOCK, 0o600)
+        srv.listen(16)
+
+        def loop():
+            while True:
+                conn, _ = srv.accept()
+                data = b""
+                with conn:
+                    conn.settimeout(2)
+                    try:
+                        while not data.endswith(b"\n") and len(data) < 1 << 20:
+                            chunk = conn.recv(65536)
+                            if not chunk:
+                                break
+                            data += chunk
+                    except OSError:
+                        continue
+                for line in data.decode(errors="replace").splitlines():
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    GLib.idle_add(self._on_message, msg)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def _pane_by_id(self, pid):
+        for ws in self.all_ws():
+            for p in ws.panes:
+                if p.id == pid:
+                    return p
+        return None
+
+    def _on_message(self, msg):
+        if not self.win:
+            return False
+        cmd = msg.get("cmd")
+        if cmd == "notify":
+            p = self._pane_by_id(msg.get("surface"))
+            if p:
+                self.notify(p, str(msg.get("title") or ""), str(msg.get("body") or ""))
+        elif cmd in ("set-status", "clear-status", "set-progress", "clear-progress", "log", "clear-log"):
+            p = self._pane_by_id(msg.get("surface"))
+            if p:
+                self._sidebar_message(p, cmd, msg)
+        elif cmd == "claude-session":
+            p = self._pane_by_id(msg.get("surface"))
+            sid = msg.get("session_id")
+            if p and _valid_sid(sid):
+                if msg.get("ended"):
+                    # closing Maeve hangs up claude, which fires SessionEnd: keep the id then
+                    if not self.quitting and p.claude_session == sid:
+                        p.claude_session = None
+                        self.save_session()
+                elif p.claude_session != sid:
+                    p.claude_session = sid
+                    self.save_session()
+        elif cmd == "rename":
+            p = self._pane_by_id(msg.get("surface"))
+            if p:
+                p.ws.name = str(msg.get("name") or "") or None
+                self._refresh_all()
+        elif cmd == "new":
+            group = self.find_group(msg["group"]) if msg.get("group") else self.groups[0]
+            self.new_workspace(cwd=msg.get("cwd"), group=group, name=msg.get("name"),
+                               run=msg.get("run") or None)
+            self.win.present()
+        return False
+
+    def _sidebar_message(self, p, cmd, msg):
+        ws = p.ws
+        if cmd == "set-status" and msg.get("key") and msg.get("value"):
+            try:
+                prio = int(msg.get("priority") or 0)
+            except (TypeError, ValueError):
+                prio = 0
+            p.status[str(msg["key"])] = {"value": str(msg["value"])[:40], "icon": msg.get("icon"),
+                                         "color": msg.get("color"), "priority": prio,
+                                         "owner": msg.get("owner")}
+        elif cmd == "clear-status":
+            p.status.pop(str(msg.get("key")), None)
+        elif cmd == "set-progress":
+            try:
+                ws.progress = (float(msg.get("value")), str(msg.get("label") or ""))
+            except (TypeError, ValueError):
+                pass
+        elif cmd == "clear-progress":
+            ws.progress = None
+        elif cmd == "log":
+            level = msg.get("level") if msg.get("level") in LOG_LEVELS else "info"
+            ws.logs.append({"level": level, "source": str(msg.get("source") or ""),
+                            "message": str(msg.get("message") or ""), "t": time.time()})
+            del ws.logs[:-100]
+        elif cmd == "clear-log":
+            ws.logs.clear()
+        self._refresh_all()
+
+    # ---------------- keyboard
+    def set_font_scale(self, scale):
+        self.font_scale = max(0.5, min(3.0, scale))
+        for ws in self.all_ws():
+            for p in ws.panes:
+                p.term.set_font_scale(self.font_scale)
+
+    def _on_key(self, _ctrl, keyval, _code, state):
+        CTRL, SHIFT, ALT = (Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK,
+                            Gdk.ModifierType.ALT_MASK)
+        mods = state & (CTRL | SHIFT | ALT)
+        k = Gdk.keyval_to_lower(keyval)
+        ws = self.cur
+        order = self.all_ws()
+
+        def step(d):
+            if ws in order:
+                self.select_ws(order[(order.index(ws) + d) % len(order)])
+
+        if mods == CTRL | SHIFT:
+            term = ws.focused.term if ws and ws.focused else None
+            actions = {
+                Gdk.KEY_t: lambda: self.new_workspace(),
+                Gdk.KEY_d: lambda: ws and ws.split(Gtk.Orientation.HORIZONTAL),
+                Gdk.KEY_e: lambda: ws and ws.split(Gtk.Orientation.VERTICAL),
+                Gdk.KEY_w: lambda: ws and ws.focused and ws.focused.hangup(),
+                Gdk.KEY_u: self.jump_to_unread,
+                Gdk.KEY_i: lambda: self.bell.popup(),
+                Gdk.KEY_b: self.toggle_sidebar,
+                Gdk.KEY_g: lambda: self.new_group(with_ws=ws),
+                Gdk.KEY_r: lambda: ws and self.rename_workspace(ws),
+                Gdk.KEY_c: lambda: term and term.copy_clipboard_format(Vte.Format.TEXT),
+                Gdk.KEY_v: lambda: term and term.paste_clipboard(),
+                Gdk.KEY_bracketright: lambda: step(1),
+                Gdk.KEY_braceright: lambda: step(1),
+                Gdk.KEY_bracketleft: lambda: step(-1),
+                Gdk.KEY_braceleft: lambda: step(-1),
+                Gdk.KEY_Page_Down: lambda: ws and self.move_ws(ws, 1),
+                Gdk.KEY_Page_Up: lambda: ws and self.move_ws(ws, -1),
+                Gdk.KEY_plus: lambda: self.set_font_scale(self.font_scale + 0.1),
+                Gdk.KEY_equal: lambda: self.set_font_scale(self.font_scale + 0.1),
+                Gdk.KEY_underscore: lambda: self.set_font_scale(self.font_scale - 0.1),
+                Gdk.KEY_minus: lambda: self.set_font_scale(self.font_scale - 0.1),
+                Gdk.KEY_parenright: lambda: self.set_font_scale(1.0),
+                Gdk.KEY_0: lambda: self.set_font_scale(1.0),
+            }
+            if k in actions:
+                actions[k]()
+                return True
+        if mods == CTRL | ALT and ws:
+            dirs = {Gdk.KEY_Left: (-1, 0), Gdk.KEY_Right: (1, 0), Gdk.KEY_Up: (0, -1), Gdk.KEY_Down: (0, 1)}
+            if keyval in dirs:
+                ws.focus_direction(*dirs[keyval])
+                return True
+        if mods == ALT and Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
+            i = keyval - Gdk.KEY_1
+            if keyval == Gdk.KEY_9 and order:  # like cmux: 9 is always the last workspace
+                self.select_ws(order[-1])
+            elif i < len(order):
+                self.select_ws(order[i])
+            return True
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(Maeve().run([]))
