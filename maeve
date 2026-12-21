@@ -22,6 +22,7 @@ Inside Maeve, `claude` runs through a small wrapper that adds hooks, so each
 Claude Code session shows Running / Needs input / Waiting in the sidebar.
 Set MAEVE_CLAUDE_HOOKS=0 to turn that off.
 """
+import glob
 import json
 import os
 import socket
@@ -431,6 +432,11 @@ def pr_label(info):
 
 
 # ------------------------------------------------------------------ panes ---
+def _has_transcript(sid):
+    """Whether Claude Code saved a conversation for this session id (so --resume can work)."""
+    return bool(glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{sid}.jsonl")))
+
+
 class Pane:
     """One terminal."""
 
@@ -443,7 +449,10 @@ class Pane:
             # background (`claude --resume` refuses then): attach if so, else resume.
             sid = self.claude_session
             # attach takes the short id (first 8 chars), not the full session UUID
-            run = f"claude attach {sid[:8]} || claude --resume {sid}"
+            # A session that never got a prompt has no transcript, so --resume would fail
+            # with "No conversation found": start a fresh claude instead.
+            again = f"claude --resume {sid}" if _has_transcript(sid) else "claude"
+            run = f"claude attach {sid[:8]} || {again}"
         # The id is kept across restarts: an attached background session still has
         # the old surface id baked into its hooks.
         self.id = pane_id if isinstance(pane_id, str) and re.fullmatch(r"[0-9a-f]{12}", pane_id) \
