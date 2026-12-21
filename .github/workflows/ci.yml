@@ -32,6 +32,6 @@ jobs:
           path: |
             release/*.dmg
             release/*.zip
-            release/*.AppImage
+            release/*.tar.gz
             release/*.deb
           if-no-files-found: error

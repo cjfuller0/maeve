@@ -16,21 +16,37 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Session restore**: layouts, directories and Claude Code conversations come back after a
   restart (reattached if still running in the background, resumed otherwise).
 
-## Run
+## Install
+
+macOS (Apple silicon or Intel) and Linux (x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cjfuller0/maeve/main/install.sh | sh
+```
+
+Then:
+
+```sh
+maeve            # open Maeve
+maeve .          # open a workspace here (in a running Maeve, or start it)
+maeve update     # install the latest version
+maeve uninstall  # remove it (sessions and settings stay)
+```
+
+The app goes in `/Applications` on macOS (`~/Applications` if that isn't writable) and in
+`~/.local/share/maeve` on Linux, with a menu entry; the `maeve` command goes in `~/.local/bin`.
+macOS builds aren't notarized yet; the installer clears the download quarantine so it opens.
+
+## Build from source
 
 ```sh
 npm install
-npm start
+npm start           # run it
+npm run dist        # build the app into release/
 ```
 
-Build the app (`release/`: `.dmg`/`.zip` on macOS, AppImage/`.deb` on Linux):
-
-```sh
-npm run dist
-```
-
-macOS builds aren't signed yet: the first time, right-click Maeve.app → Open (or
-`xattr -dr com.apple.quarantine /Applications/Maeve.app`).
+Releases: push a tag like `v0.3.0` and the Release workflow builds macOS and Linux and
+attaches them to a GitHub release, where `install.sh` finds them.
 
 ## Shortcuts
 
