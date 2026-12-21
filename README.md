@@ -1,0 +1,93 @@
+# Maeve
+
+A terminal for running many coding agents side by side, on macOS and Linux.
+
+- **Workspaces** in a sidebar, optionally in coloured, collapsible **groups** (a workspace
+  doesn't need a group: drag it to *No group* or use *Remove from Group*).
+- **Split panes** in any workspace.
+- **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Waiting*
+  through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
+  Each agent's vendor logo shows next to its workspace.
+- **Notifications** when an agent needs you: a ring around the pane, the bell panel, the
+  Dock badge on macOS, and a system notification when Maeve isn't focused.
+- **Git branch, PR, listening ports** and the foreground command per workspace.
+- **Usage panel** (bottom of the sidebar): tokens per vendor over the last 5 hours and plan
+  limits where available, for the agents running in Maeve.
+- **Session restore**: layouts, directories and Claude Code conversations come back after a
+  restart (reattached if still running in the background, resumed otherwise).
+
+## Run
+
+```sh
+npm install
+npm start
+```
+
+Build the app (`release/`: `.dmg`/`.zip` on macOS, AppImage/`.deb` on Linux):
+
+```sh
+npm run dist
+```
+
+macOS builds aren't signed yet: the first time, right-click Maeve.app → Open (or
+`xattr -dr com.apple.quarantine /Applications/Maeve.app`).
+
+## Shortcuts
+
+| | macOS | Linux |
+|---|---|---|
+| New workspace | ⌘T | Ctrl+Shift+T |
+| Split right / down | ⌘D / ⌘⇧D | Ctrl+Shift+D / Ctrl+Shift+E |
+| Close pane | ⌘W | Ctrl+Shift+W |
+| Workspace 1–9 (9 = last) | ⌘1–9 | Alt+1–9 |
+| Next / previous workspace | ⌘⇧] / ⌘⇧[ | Ctrl+Shift+] / [ |
+| Focus pane in a direction | ⌘⌥ arrows | Ctrl+Alt+arrows |
+| Jump to latest unread | ⌘⇧U | Ctrl+Shift+U |
+| Notifications | ⌘⇧I | Ctrl+Shift+I |
+| New group | ⌘⇧G | Ctrl+Shift+G |
+| Rename workspace | ⌘⇧R or double-click | Ctrl+Shift+R or double-click |
+| Toggle sidebar | ⌘⇧B | Ctrl+Shift+B |
+| Find | ⌘F | Ctrl+Shift+F |
+| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
+| Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
+
+Shift+Enter sends a newline to Claude Code, Codex and similar agents. On macOS, Option is Meta.
+
+## The `maeve` command
+
+Inside Maeve's terminals:
+
+```
+maeve notify [--title T] [BODY]           flag this pane
+maeve new [--name N] [--group G] [--cwd DIR] [CMD...]
+maeve rename NAME
+maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
+maeve clear-status KEY
+maeve set-progress 0.0-1.0 [--label L] / maeve clear-progress
+maeve log [--level info|progress|success|warning|error] [--source S] MESSAGE
+maeve clear-log
+```
+
+Terminal escape sequences work too: OSC 9;4 progress, OSC 9 and OSC 777 notifications.
+
+## Usage panel: where the numbers come from
+
+All local, read-only:
+
+- **Claude Code**: tokens from `~/.claude/projects/**.jsonl` (input + cache writes + output;
+  cache reads are left out). Plan limits come from Claude Code's statusline feed, when it
+  provides them.
+- **Codex**: tokens and plan limits from `~/.codex/sessions/**/rollout-*.jsonl`.
+- **Cursor, Gemini, Copilot**: shown as running, no local usage data.
+
+## Development
+
+```sh
+npm test              # unit tests
+npm run test:e2e      # the real app, headless, driven by Playwright
+MAEVE_E2E_CLAUDE_SID=<a session id with a transcript> npm run test:e2e   # + real Claude restore
+```
+
+`MAEVE_STATE_DIR`, `MAEVE_RUNTIME_DIR` and `MAEVE_NO_LEGACY=1` run an instance with its own
+state, socket and no import of the old GTK session. `legacy/maeve-gtk` is the previous
+Python/GTK version, kept for reference.
