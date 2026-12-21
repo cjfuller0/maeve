@@ -437,6 +437,51 @@ def _has_transcript(sid):
     return bool(glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{sid}.jsonl")))
 
 
+def _live_claude_sessions(pane_id):
+    """Claude Code background sessions that are still running and were started from
+    this pane, newest first, as (short id, session id). Read from the Claude daemon's
+    roster: each worker's launch args carry Maeve's hook settings, which name the pane.
+    Hooks cannot be trusted for this: attaching fires none, and a dying session's
+    hooks can land on the next Maeve."""
+    try:
+        with open(os.path.expanduser("~/.claude/daemon/roster.json")) as f:
+            workers = json.load(f).get("workers") or {}
+    except (OSError, ValueError):
+        return []
+    found = []
+    for short, w in workers.items():
+        try:
+            args = w["dispatch"]["launch"]["args"]
+            sid = w["sessionId"]
+            if f"--surface {pane_id} " not in " ".join(map(str, args)) or not _valid_sid(sid):
+                continue
+            if not os.path.exists(f"/proc/{int(w['pid'])}"):
+                continue
+            found.append((w.get("startedAt", 0), short, sid))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return [(short, sid) for _, short, sid in sorted(found, reverse=True)]
+
+
+def _claude_restore_command(pane_id, saved_sid):
+    """What a restored pane runs to get its Claude conversation back, or plain claude.
+
+    1. a live background session from this pane that has a conversation: attach to it
+       (closing Maeve leaves those running), falling back to resuming it;
+    2. else the saved session, if it has a conversation: resume it;
+    3. else a fresh claude. A session with no transcript was never used, so there is
+       nothing to get back, and `--resume` would fail on it;
+    4. None if the pane had no Claude at all."""
+    for short, sid in _live_claude_sessions(pane_id) if pane_id else []:
+        if _has_transcript(sid):
+            return f"claude attach {short} || claude --resume {sid}"
+    if not saved_sid:
+        return None  # no Claude here before the restart: just the shell
+    if _has_transcript(saved_sid):
+        return f"claude --resume {saved_sid}"
+    return "claude"
+
+
 class Pane:
     """One terminal."""
 
@@ -444,19 +489,12 @@ class Pane:
         self.ws = ws
         # Claude Code session running here (from its hooks); resumed after a restart
         self.claude_session = claude_session if _valid_sid(claude_session) else None
-        if self.claude_session and not run:
-            # Closing Maeve hangs up claude, which may keep the session alive in the
-            # background (`claude --resume` refuses then): attach if so, else resume.
-            sid = self.claude_session
-            # attach takes the short id (first 8 chars), not the full session UUID
-            # A session that never got a prompt has no transcript, so --resume would fail
-            # with "No conversation found": start a fresh claude instead.
-            again = f"claude --resume {sid}" if _has_transcript(sid) else "claude"
-            run = f"claude attach {sid[:8]} || {again}"
+        pane_id = pane_id if isinstance(pane_id, str) and re.fullmatch(r"[0-9a-f]{12}", pane_id) else None
+        if not run and (self.claude_session or pane_id):  # a restored pane
+            run = _claude_restore_command(pane_id, self.claude_session)
         # The id is kept across restarts: an attached background session still has
         # the old surface id baked into its hooks.
-        self.id = pane_id if isinstance(pane_id, str) and re.fullmatch(r"[0-9a-f]{12}", pane_id) \
-            else uuid.uuid4().hex[:12]
+        self.id = pane_id or uuid.uuid4().hex[:12]
         self.pid = None
         self.start_cwd = cwd if cwd and os.path.isdir(cwd) else HOME
         self.unread_at = 0.0  # 0 means read
