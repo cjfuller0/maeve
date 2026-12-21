@@ -127,8 +127,15 @@ export class Workspace {
     const up = this._parentOf(found.parent);
     const sibEl = nodeEl(sibling);
     found.parent.el.replaceWith(sibEl);
-    if (up) up.parent[up.side] = sibling;
-    else this.root = sibling;
+    // the survivor takes the closed split's place, and its size: the ratio of the split
+    // it moves into, or the whole workspace (its old half-share would leave a gap)
+    if (up) {
+      up.parent[up.side] = sibling;
+      applyRatio(up.parent);
+    } else {
+      this.root = sibling;
+      sibEl.style.flex = "";
+    }
     p.dispose();
     this.focused = this.panes[this.panes.length - 1];
     requestAnimationFrame(() => {
