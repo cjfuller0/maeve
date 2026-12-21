@@ -50,7 +50,7 @@ def _claude_messages(ev, surface):
     name = ev.get("hook_event_name")
     sid = ev.get("session_id")
     sess = [{"cmd": "claude-session", "surface": surface, "session_id": sid,
-             "ended": name == "SessionEnd"}] if isinstance(sid, str) else []
+             "ended": name == "SessionEnd", "reason": ev.get("reason")}] if isinstance(sid, str) else []
 
     def status(value, color, icon=None):
         return {"cmd": "set-status", "surface": surface, "key": "claude", "value": value,
@@ -1738,14 +1738,7 @@ exec "$real" "$@"
             p = self._pane_by_id(msg.get("surface"))
             sid = msg.get("session_id")
             if p and _valid_sid(sid):
-                if msg.get("ended"):
-                    # closing Maeve hangs up claude, which fires SessionEnd: keep the id then
-                    if not self.quitting and p.claude_session == sid:
-                        p.claude_session = None
-                        self.save_session()
-                elif p.claude_session != sid:
-                    p.claude_session = sid
-                    self.save_session()
+                self._claude_session_event(p, sid, bool(msg.get("ended")), msg.get("reason"))
         elif cmd == "rename":
             p = self._pane_by_id(msg.get("surface"))
             if p:
@@ -1757,6 +1750,42 @@ exec "$real" "$@"
                                run=msg.get("run") or None)
             self.win.present()
         return False
+
+    def _claude_session_event(self, p, sid, ended, reason):
+        """Track which Claude Code conversation a pane holds, so a restart can resume it.
+
+        Two things used to lose it. Claude can start an empty session on restore (no
+        transcript yet) and its hooks would overwrite the real id: so a different id is
+        only taken once it has a transcript. And the old Claude processes still dying
+        when Maeve is relaunched send SessionEnd to the new Maeve: so only a deliberate
+        exit (/exit, reason prompt_input_exit) forgets the id, never a hangup or kill."""
+        if ended:
+            if p.claude_session == sid and reason == "prompt_input_exit" and not self.quitting:
+                self._claude_log(p, sid, "forgot (user exited claude)")
+                p.claude_session = None
+                self.save_session()
+            else:
+                self._claude_log(p, sid, f"kept after SessionEnd (reason={reason}, quitting={self.quitting})")
+        elif p.claude_session != sid:
+            if p.claude_session is None or _has_transcript(sid):
+                self._claude_log(p, sid, f"saved (was {p.claude_session})")
+                p.claude_session = sid
+                self.save_session()
+            else:
+                self._claude_log(p, sid, f"ignored: no transcript yet, keeping {p.claude_session}")
+
+    @staticmethod
+    def _claude_log(p, sid, what):
+        """One line per decision, so a lost session can be traced afterwards."""
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            log = os.path.join(STATE_DIR, "claude-sessions.log")
+            if os.path.exists(log) and os.path.getsize(log) > 200_000:
+                os.replace(log, log + ".1")
+            with open(log, "a") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} pane={p.id} sid={sid[:8]} {what}\n")
+        except OSError:
+            pass
 
     def _sidebar_message(self, p, cmd, msg):
         ws = p.ws
