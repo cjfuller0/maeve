@@ -1,0 +1,946 @@
+// Maeve's window: sidebar of grouped workspaces, split terminal panes, notifications,
+// agent status, and the usage panel.
+import "@xterm/xterm/css/xterm.css";
+import "./style.css";
+import { Workspace } from "./workspace.js";
+import { UsagePanel } from "./usage.js";
+import { vendorIcon, VENDORS } from "./vendors.js";
+import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
+import { decide } from "../shared/claude-session.js";
+
+const api = window.maeve;
+const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
+
+class Group {
+  constructor(name, color = "blue", collapsed = false) {
+    this.name = name; // null: the ungrouped section at the top, which has no header
+    this.color = GROUP_COLORS[color] ? color : "blue";
+    this.collapsed = !!collapsed;
+    this.workspaces = [];
+  }
+}
+
+class App {
+  async start() {
+    this.env = await api.env();
+    const mac = this.env.platform === "darwin";
+    document.body.classList.add(mac ? "mac" : "linux");
+    this.font = {
+      family: this.env.font || (mac ? '"SF Mono", Menlo, Monaco, monospace'
+        : '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace'),
+      size: mac ? 13 : 14,
+    };
+    this.fontScale = 1;
+    this.groups = [new Group(null)];
+    this.cur = null;
+    this.notes = [];
+    this.quitting = false;
+    this.winFocused = document.hasFocus();
+    this.panesById = new Map();
+    this.dragWs = null;
+    this.editing = null;
+
+    this.buildChrome();
+    this.usage = new UsagePanel(this.$usage);
+    this.wire();
+
+    const saved = await api.loadSession();
+    if (!this.restore(saved)) {
+      const start = this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home;
+      this.newWorkspace({ cwd: start });
+    }
+    setInterval(() => this.save(), 30_000);
+    setInterval(() => this.refresh(), 1000);
+  }
+
+  // ------------------------------------------------------------ chrome
+  buildChrome() {
+    const btn = (icon, title, fn) => el("button.tool", { title, on: { click: () => { fn(); this.refocus(); } } }, svgIcon(icon));
+    const mac = this.env.platform === "darwin";
+    const k = (m, l) => (mac ? m : l);
+    this.$list = el("div.ws-list");
+    this.$usage = el("div.usage");
+    this.$bellCount = el("span.bell-count");
+    this.$bell = el("button.tool.bell", { title: `Notifications (${k("⌘⇧I", "Ctrl+Shift+I")})`, on: { click: () => this.toggleNotes() } },
+      svgIcon("bell"), this.$bellCount);
+    this.$title = el("div.title");
+    this.$sidebar = el("aside.sidebar",
+      el("div.side-top.drag",
+        el("div.tools",
+          btn("sidebar", `Toggle sidebar (${k("⌘⇧B", "Ctrl+Shift+B")})`, () => this.toggleSidebar()),
+          btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")})`, () => this.newWorkspace()),
+          btn("folder", `New group (${k("⌘⇧G", "Ctrl+Shift+G")})`, () => this.newGroup({ withWs: this.cur })))),
+      this.$list,
+      this.$usage);
+    this.$resizer = el("div.side-resizer");
+    this.$stack = el("main.stack");
+    this.$top = el("div.main-top.drag",
+      el("div.tools.only-collapsed",
+        btn("sidebar", "Show sidebar", () => this.toggleSidebar())),
+      this.$title,
+      el("div.tools",
+        btn("split-right", `Split right (${k("⌘D", "Ctrl+Shift+D")})`, () => this.cur?.split("h")),
+        btn("split-down", `Split down (${k("⌘⇧D", "Ctrl+Shift+E")})`, () => this.cur?.split("v")),
+        this.$bell));
+    this.$notes = el("div.notes-panel");
+    this.$preview = el("div.preview");
+    document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack), this.$notes, this.$preview);
+
+    this.$list.addEventListener("mouseleave", () => this.hidePreview());
+    this.$list.addEventListener("dragover", (e) => {
+      if (this.dragWs && e.target === this.$list) e.preventDefault();
+    });
+    this.$list.addEventListener("drop", (e) => {
+      if (this.dragWs && e.target === this.$list) {
+        e.preventDefault();
+        this.placeWs(this.dragWs, this.groups[0]);
+      }
+    });
+    this.$resizer.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.$resizer.setPointerCapture(e.pointerId);
+      const move = (ev) => this.setSidebarWidth(ev.clientX);
+      const up = () => {
+        this.$resizer.removeEventListener("pointermove", move);
+        this.$resizer.removeEventListener("pointerup", up);
+        this.saveSoon();
+      };
+      this.$resizer.addEventListener("pointermove", move);
+      this.$resizer.addEventListener("pointerup", up);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.$notes.contains(e.target) && !this.$bell.contains(e.target)) this.$notes.classList.remove("open");
+    });
+  }
+
+  setSidebarWidth(w) {
+    this.sidebarWidth = Math.max(180, Math.min(520, Math.round(w)));
+    document.documentElement.style.setProperty("--sidebar-w", `${this.sidebarWidth}px`);
+  }
+
+  toggleSidebar(show) {
+    const hidden = show === undefined ? !document.body.classList.contains("no-sidebar") : !show;
+    document.body.classList.toggle("no-sidebar", hidden);
+    requestAnimationFrame(() => this.cur?.panes.forEach((p) => p.refit()));
+  }
+
+  // ------------------------------------------------------------ wiring
+  wire() {
+    api.onData((id, data) => this.panesById.get(id)?.term.write(data));
+    api.onExit((id) => {
+      const p = this.panesById.get(id);
+      if (p && !this.quitting) p.ws.closePane(p);
+    });
+    api.onMessage((msg) => this.onMessage(msg));
+    api.onProcs((info) => this.onProcs(info));
+    api.onUsage((data) => this.usage.update(data));
+    api.onCommand((cmd, arg) => this.command(cmd, arg));
+    api.onFocusPane((id) => {
+      const p = this.panesById.get(id);
+      if (p) this.focusPane(p);
+    });
+    api.onWindowFocus((focused) => {
+      this.winFocused = focused;
+      const p = this.cur?.focused;
+      if (focused && p?.hasFocus()) this.markRead(p);
+    });
+    api.onSaveRequest(() => {
+      const data = this.serialize();
+      this.quitting = true;
+      api.finalSession(data);
+    });
+  }
+
+  registerPane(p) {
+    this.panesById.set(p.id, p);
+  }
+
+  forgetPane(p) {
+    this.panesById.delete(p.id);
+    this.notes = this.notes.filter((n) => n.pane !== p);
+  }
+
+  // ------------------------------------------------------------ session
+  serialize() {
+    const all = this.allWs();
+    return {
+      version: 1,
+      selected: Math.max(0, all.indexOf(this.cur)),
+      sidebar_width: this.sidebarWidth,
+      sidebar_visible: !document.body.classList.contains("no-sidebar"),
+      font_scale: this.fontScale,
+      groups: this.groups.map((g) => ({
+        name: g.name, color: g.color, collapsed: g.collapsed,
+        workspaces: g.workspaces.map((ws) => ({ name: ws.name, layout: ws.serialize() })),
+      })),
+    };
+  }
+
+  save() {
+    if (!this.quitting) api.saveSession(this.serialize());
+  }
+
+  saveSoon() {
+    clearTimeout(this._saveT);
+    this._saveT = setTimeout(() => this.save(), 400);
+  }
+
+  restore(data) {
+    this.setSidebarWidth(data?.sidebar_width || 250);
+    if (!data || !(data.groups || []).some((g) => (g.workspaces || []).length)) return false;
+    this.fontScale = Number(data.font_scale) || 1;
+    this.toggleSidebar(data.sidebar_visible !== false);
+    for (const gd of data.groups) {
+      let g = this.groups[0];
+      if (gd.name != null) {
+        g = new Group(gd.name, gd.color, gd.collapsed);
+        this.groups.push(g);
+      }
+      for (const wd of gd.workspaces || []) {
+        try {
+          this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name }), g);
+        } catch (e) {
+          console.error("maeve: could not restore a workspace", e);
+        }
+      }
+    }
+    const all = this.allWs();
+    if (!all.length) return false;
+    this.select(all[Math.min(Number(data.selected) || 0, all.length - 1)]);
+    // panes in other workspaces start too, hidden, so their agents come back
+    for (const ws of all) this.mountWs(ws);
+    return true;
+  }
+
+  // ------------------------------------------------------------ workspaces
+  allWs() {
+    return this.groups.flatMap((g) => g.workspaces);
+  }
+
+  addWs(ws, group, after) {
+    ws.group = group;
+    const i = after ? group.workspaces.indexOf(after) : -1;
+    if (i >= 0) group.workspaces.splice(i + 1, 0, ws);
+    else group.workspaces.push(ws);
+    for (const p of ws.panes) this.registerPane(p);
+    this.$stack.append(ws.el);
+    return ws;
+  }
+
+  /** Start a workspace's terminals. Hidden workspaces measure 0x0, so they are laid
+   * out offscreen first to get a sensible size, then hidden again. */
+  mountWs(ws) {
+    if (ws.mounted) return;
+    ws.mounted = true;
+    const hidden = ws !== this.cur;
+    if (hidden) ws.el.classList.add("measuring");
+    ws.attach();
+    if (hidden) requestAnimationFrame(() => ws.el.classList.remove("measuring"));
+  }
+
+  newWorkspace({ cwd, group, name, run } = {}) {
+    if (cwd == null) cwd = this.cur?.focused?.cwd() || this.env.home;
+    group = group || this.cur?.group || this.groups[0];
+    const ws = this.addWs(new Workspace(this, { cwd, name, run }), group, group.workspaces.includes(this.cur) ? this.cur : null);
+    this.select(ws);
+    this.saveSoon();
+    return ws;
+  }
+
+  removeWorkspace(ws) {
+    const order = this.allWs();
+    const idx = order.indexOf(ws);
+    ws.group.workspaces = ws.group.workspaces.filter((x) => x !== ws);
+    ws.el.remove();
+    const rest = this.allWs();
+    if (!rest.length) {
+      window.close(); // the last shell exited: quit, like closing the window
+      return;
+    }
+    if (this.cur === ws) this.select(rest[Math.min(idx, rest.length - 1)]);
+    this.refresh();
+    this.saveSoon();
+  }
+
+  select(ws) {
+    if (!ws) return;
+    if (ws.group.collapsed) ws.group.collapsed = false;
+    const prev = this.cur;
+    this.cur = ws;
+    for (const w of this.allWs()) w.el.classList.toggle("current", w === ws);
+    this.mountWs(ws);
+    requestAnimationFrame(() => {
+      for (const p of ws.panes) p.refit();
+      (ws.focused || ws.panes[0])?.focus();
+    });
+    if (prev !== ws) this.refresh();
+  }
+
+  step(d) {
+    const order = this.allWs();
+    const i = order.indexOf(this.cur);
+    if (i >= 0) this.select(order[(i + d + order.length) % order.length]);
+  }
+
+  moveWs(ws, delta) {
+    const lst = ws.group.workspaces;
+    const i = lst.indexOf(ws);
+    const j = i + delta;
+    if (j >= 0 && j < lst.length) {
+      [lst[i], lst[j]] = [lst[j], lst[i]];
+    } else {
+      // past the end of its group: hop into the neighbouring group
+      const gi = this.groups.indexOf(ws.group) + (delta > 0 ? 1 : -1);
+      if (gi < 0 || gi >= this.groups.length) return;
+      const target = this.groups[gi];
+      lst.splice(i, 1);
+      if (delta > 0) target.workspaces.unshift(ws);
+      else target.workspaces.push(ws);
+      ws.group = target;
+      target.collapsed = false;
+    }
+    this.refresh();
+    this.saveSoon();
+  }
+
+  placeWs(ws, group, target = null, after = false) {
+    ws.group.workspaces = ws.group.workspaces.filter((x) => x !== ws);
+    const lst = group.workspaces;
+    const i = target ? lst.indexOf(target) : -1;
+    if (i >= 0) lst.splice(i + (after ? 1 : 0), 0, ws);
+    else lst.push(ws);
+    ws.group = group;
+    group.collapsed = false;
+    this.dragWs = null;
+    this.refresh(true);
+    this.saveSoon();
+  }
+
+  // ------------------------------------------------------------ groups
+  newGroup({ name, withWs, color } = {}) {
+    const used = new Set(this.groups.filter((g) => g.name != null).map((g) => g.color));
+    color = color || Object.keys(GROUP_COLORS).find((c) => !used.has(c)) || "blue";
+    const g = new Group(name || `Group ${this.groups.length}`, color);
+    this.groups.push(g);
+    if (withWs) this.placeWs(withWs, g);
+    else this.refresh();
+    if (!name) requestAnimationFrame(() => this.startRename({ group: g }));
+    this.saveSoon();
+    return g;
+  }
+
+  findGroup(name) {
+    return this.groups.find((g) => g.name != null && g.name.toLowerCase() === name.toLowerCase())
+      || this.newGroup({ name });
+  }
+
+  deleteGroup(g) {
+    for (const ws of g.workspaces) {
+      ws.group = this.groups[0];
+      this.groups[0].workspaces.push(ws);
+    }
+    this.groups = this.groups.filter((x) => x !== g);
+    this.refresh();
+    this.saveSoon();
+  }
+
+  moveGroup(g, delta) {
+    const i = this.groups.indexOf(g);
+    const j = i + delta;
+    if (j >= 1 && j < this.groups.length) { // index 0 is the ungrouped section
+      [this.groups[i], this.groups[j]] = [this.groups[j], this.groups[i]];
+      this.refresh();
+      this.saveSoon();
+    }
+  }
+
+  // ------------------------------------------------------------ menus
+  async wsMenu(ws) {
+    const items = [
+      { id: "rename", label: "Rename…" },
+      { id: "new", label: "New Workspace Here" },
+      null,
+      { id: "up", label: "Move Up" },
+      { id: "down", label: "Move Down" },
+      ...(ws.group.name != null ? [{ id: "group:0", label: "Remove from Group" }] : []),
+      {
+        label: "Move to Group", submenu: [
+          ...this.groups.filter((g) => g !== ws.group && g.name != null).map((g) => ({ id: `group:${this.groups.indexOf(g)}`, label: g.name })),
+          null,
+          { id: "newgroup", label: "New Group…" },
+        ],
+      },
+      null,
+      { id: "read", label: "Mark Read" },
+      { id: "close", label: "Close Workspace" },
+    ];
+    const id = await api.popupMenu(items);
+    if (!id) return;
+    if (id === "rename") this.startRename({ ws });
+    else if (id === "new") this.newWorkspace({ group: ws.group });
+    else if (id === "up") this.moveWs(ws, -1);
+    else if (id === "down") this.moveWs(ws, 1);
+    else if (id === "newgroup") this.newGroup({ withWs: ws });
+    else if (id.startsWith("group:")) this.placeWs(ws, this.groups[+id.slice(6)]);
+    else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
+    else if (id === "close") ws.close();
+  }
+
+  async groupMenu(g) {
+    const items = [
+      { id: "rename", label: "Rename…" },
+      { label: "Colour", submenu: Object.keys(GROUP_COLORS).map((c) => ({ id: `color:${c}`, label: (c === g.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) })) },
+      null,
+      { id: "new", label: "New Workspace in Group" },
+      { id: "toggle", label: g.collapsed ? "Expand" : "Collapse" },
+      { id: "read", label: "Mark All Read" },
+      null,
+      { id: "up", label: "Move Group Up" },
+      { id: "down", label: "Move Group Down" },
+      { id: "ungroup", label: "Ungroup (Keep Workspaces)" },
+    ];
+    const id = await api.popupMenu(items);
+    if (!id) return;
+    if (id === "rename") this.startRename({ group: g });
+    else if (id.startsWith("color:")) g.color = id.slice(6);
+    else if (id === "new") this.newWorkspace({ group: g });
+    else if (id === "toggle") g.collapsed = !g.collapsed;
+    else if (id === "read") g.workspaces.forEach((ws) => ws.panes.forEach((p) => this.markRead(p)));
+    else if (id === "up") this.moveGroup(g, -1);
+    else if (id === "down") this.moveGroup(g, 1);
+    else if (id === "ungroup") this.deleteGroup(g);
+    this.refresh();
+    this.saveSoon();
+  }
+
+  startRename(target) {
+    this.editing = target;
+    this.refresh(true);
+  }
+
+  finishRename(text) {
+    const t = this.editing;
+    this.editing = null;
+    if (t?.ws) t.ws.name = text || null;
+    if (t?.group && text) t.group.name = text;
+    this.refresh(true);
+    this.saveSoon();
+    this.refocus();
+  }
+
+  // ------------------------------------------------------------ notifications
+  notify(pane, title, body) {
+    const ws = pane.ws;
+    ws.note = body;
+    const seeing = this.winFocused && this.cur === ws && pane.hasFocus();
+    if (!seeing) {
+      pane.unreadAt = Date.now();
+      pane.el.classList.add("unread");
+      this.notes.unshift({ pane, title, body, t: pane.unreadAt, read: false });
+      this.notes.length = Math.min(this.notes.length, 200);
+      if (!this.winFocused) api.notify({ title: title || ws.displayName(), body: `${ws.displayName()}: ${body}`, paneId: pane.id });
+    }
+    this.refresh();
+  }
+
+  markRead(pane) {
+    if (pane.unreadAt) {
+      pane.unreadAt = 0;
+      pane.el.classList.remove("unread");
+    }
+    for (const n of this.notes) if (n.pane === pane) n.read = true;
+    this.refresh();
+  }
+
+  onPaneFocus(p) {
+    p.ws.focused = p;
+    if (this.cur !== p.ws) this.select(p.ws);
+    this.markRead(p);
+  }
+
+  focusPane(p) {
+    p.ws.focused = p;
+    this.select(p.ws);
+    requestAnimationFrame(() => p.focus());
+  }
+
+  jumpToUnread() {
+    let latest = null;
+    for (const ws of this.allWs()) for (const p of ws.panes) if (p.unreadAt && (!latest || p.unreadAt > latest.unreadAt)) latest = p;
+    if (latest) this.focusPane(latest);
+  }
+
+  toggleNotes() {
+    const open = !this.$notes.classList.contains("open");
+    this.$notes.classList.toggle("open", open);
+    if (open) this.fillNotes();
+  }
+
+  fillNotes() {
+    const head = el("div.notes-head",
+      el("span", { text: "Notifications" }),
+      el("button.link", { text: "Mark all read", on: { click: () => { this.notes.forEach((n) => !n.read && this.markRead(n.pane)); this.fillNotes(); } } }),
+      el("button.link", { text: "Clear", on: { click: () => { this.notes = []; this.refresh(); this.fillNotes(); } } }));
+    const list = el("div.notes-list");
+    if (!this.notes.length) list.append(el("div.notes-empty", { text: "Nothing yet. Agents that need you show up here." }));
+    for (const n of this.notes.slice(0, 60)) {
+      list.append(el("button.note", {
+        on: { click: () => { this.$notes.classList.remove("open"); this.focusPane(n.pane); } },
+      },
+      el("div.note-meta", { text: `${n.read ? "" : "● "}${n.pane.ws.displayName()}${n.title ? ` · ${n.title}` : ""} · ${ago(n.t)}` }),
+      el(`div.note-body${n.read ? "" : ".unread"}`, { text: n.body })));
+    }
+    this.$notes.replaceChildren(head, list);
+  }
+
+  // ------------------------------------------------------------ messages from the socket
+  paneOf(msg) {
+    return this.panesById.get(msg.surface);
+  }
+
+  onMessage(msg) {
+    const p = this.paneOf(msg);
+    switch (msg.cmd) {
+      case "notify":
+        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""));
+        break;
+      case "claude-session":
+        if (p) this.claudeSession(p, msg);
+        break;
+      case "rename":
+        if (p) {
+          p.ws.name = String(msg.name || "") || null;
+          this.saveSoon();
+        }
+        break;
+      case "new": {
+        const group = msg.group ? this.findGroup(msg.group) : this.groups[0];
+        this.newWorkspace({ cwd: msg.cwd, group, name: msg.name, run: msg.run || null });
+        break;
+      }
+      case "set-status":
+        if (p && msg.key && msg.value) {
+          p.status[String(msg.key)] = {
+            value: String(msg.value).slice(0, 40), icon: msg.icon, color: msg.color,
+            priority: parseInt(msg.priority, 10) || 0, owner: msg.owner,
+          };
+        }
+        break;
+      case "clear-status":
+        if (p) delete p.status[String(msg.key)];
+        break;
+      case "set-progress":
+        if (p && Number.isFinite(+msg.value)) p.ws.progress = { value: +msg.value, label: String(msg.label || "") };
+        break;
+      case "clear-progress":
+        if (p) p.ws.progress = null;
+        break;
+      case "log":
+        if (p) {
+          const level = LOG_LEVELS.includes(msg.level) ? msg.level : "info";
+          p.ws.logs.push({ level, source: String(msg.source || ""), message: String(msg.message || ""), t: Date.now() });
+          p.ws.logs.splice(0, p.ws.logs.length - 100);
+        }
+        break;
+      case "clear-log":
+        if (p) p.ws.logs = [];
+        break;
+      default:
+        return;
+    }
+    this.refresh();
+  }
+
+  claudeSession(p, msg) {
+    const r = decide(p.claude, { sid: msg.session_id, ended: !!msg.ended, reason: msg.reason, transcript: !!msg.transcript }, this.quitting);
+    if (r.note) api.claudeLog(`pane=${p.id} sid=${String(msg.session_id).slice(0, 8)} ${r.note}`);
+    if (r.changed) {
+      p.claude = r.next;
+      this.save();
+    }
+  }
+
+  onProcs(info) {
+    const git = info.__git;
+    for (const [id, x] of Object.entries(info)) {
+      const p = this.panesById.get(id);
+      if (!p) continue;
+      p.fg = x.fg;
+      p.procs = x.procs || [];
+      p.vendors = x.vendors || [];
+      if (x.cwd) p.curCwd = x.cwd;
+      if (x.ports) p.ports = x.ports;
+      if (git && id in git) p.git = git[id];
+      // an agent that died without telling us leaves no stale pill
+      for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
+    }
+    for (const ws of this.allWs()) {
+      ws.ports = [...new Set(ws.panes.flatMap((p) => p.ports || []))].sort((a, b) => a - b);
+      const g = (ws.focused || ws.panes[0])?.git;
+      ws.branch = g?.branch || null;
+      ws.pr = g?.pr || null;
+    }
+    this.refresh();
+  }
+
+  // ------------------------------------------------------------ commands (menu + shortcuts)
+  command(cmd, arg) {
+    const ws = this.cur;
+    const p = ws?.focused;
+    const scale = (s) => this.setFontScale(s);
+    const actions = {
+      "new-workspace": () => this.newWorkspace(),
+      "new-group": () => this.newGroup({ withWs: ws }),
+      "split-right": () => ws?.split("h"),
+      "split-down": () => ws?.split("v"),
+      "close-pane": () => p?.hangup(),
+      "rename-workspace": () => ws && this.startRename({ ws }),
+      "next-workspace": () => this.step(1),
+      "prev-workspace": () => this.step(-1),
+      "move-workspace-up": () => ws && this.moveWs(ws, -1),
+      "move-workspace-down": () => ws && this.moveWs(ws, 1),
+      "jump-unread": () => this.jumpToUnread(),
+      "notifications": () => this.toggleNotes(),
+      "toggle-sidebar": () => this.toggleSidebar(),
+      "copy": () => {
+        const s = p?.term.getSelection();
+        if (s) navigator.clipboard.writeText(s);
+        else if (document.activeElement && document.activeElement !== p?.term.textarea) document.execCommand("copy");
+      },
+      "paste": async () => {
+        if (document.activeElement?.tagName === "INPUT") return document.execCommand("paste");
+        const text = await navigator.clipboard.readText();
+        if (text) p?.term.paste(text);
+      },
+      "select-all": () => (document.activeElement?.tagName === "INPUT" ? document.activeElement.select() : p?.term.selectAll()),
+      "clear": () => p?.term.clear(),
+      "find": () => p && this.openFind(p),
+      "font-bigger": () => scale(this.fontScale + 0.1),
+      "font-smaller": () => scale(this.fontScale - 0.1),
+      "font-reset": () => scale(1),
+      "focus-left": () => ws?.focusDirection(-1, 0),
+      "focus-right": () => ws?.focusDirection(1, 0),
+      "focus-up": () => ws?.focusDirection(0, -1),
+      "focus-down": () => ws?.focusDirection(0, 1),
+      "select-workspace": () => {
+        const order = this.allWs();
+        // like cmux: 9 is always the last workspace
+        this.select(arg === 9 ? order[order.length - 1] : order[arg - 1]);
+      },
+    };
+    actions[cmd]?.();
+  }
+
+  setFontScale(s) {
+    this.fontScale = Math.max(0.5, Math.min(3, Math.round(s * 10) / 10));
+    const px = Math.round(this.font.size * this.fontScale * 10) / 10;
+    for (const ws of this.allWs()) for (const p of ws.panes) p.setFontSize(px);
+    this.saveSoon();
+  }
+
+  openFind(p) {
+    p.el.querySelector(".find")?.remove();
+    const input = el("input.find-input", { placeholder: "Find", spellcheck: "false" });
+    const close = () => {
+      bar.remove();
+      p.search.clearDecorations();
+      p.focus();
+    };
+    const go = (back) => (back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      else if (e.key === "Enter") go(e.shiftKey);
+    });
+    input.addEventListener("input", () => go(false));
+    const bar = el("div.find", input,
+      el("button.tool", { title: "Previous", on: { click: () => go(true) } }, "↑"),
+      el("button.tool", { title: "Next", on: { click: () => go(false) } }, "↓"),
+      el("button.tool", { title: "Close", on: { click: close } }, "×"));
+    p.el.append(bar);
+    input.focus();
+  }
+
+  refocus() {
+    requestAnimationFrame(() => {
+      if (!this.editing && document.activeElement?.tagName !== "INPUT") this.cur?.focused?.focus();
+    });
+  }
+
+  // ------------------------------------------------------------ sidebar rendering
+  refreshSoon() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = null;
+      this.refresh();
+    });
+  }
+
+  refresh(force = false) {
+    const unread = this.notes.filter((n) => !n.read).length;
+    this.$bellCount.textContent = unread ? String(unread) : "";
+    api.badge(unread);
+    this.$title.textContent = this.cur ? this.cur.displayName() : "";
+    document.title = this.cur ? `${this.cur.displayName()} — Maeve` : "Maeve";
+    for (const ws of this.allWs()) this.refreshProgressClass(ws);
+    // don't rebuild under an open rename box or a drag
+    if (!force && (this.editing || this.dragWs)) return;
+    const rows = [];
+    // dragging a grouped workspace: a place to drop it out of its group
+    if (this.dragWs && this.dragWs.group.name != null) rows.push(this.ungroupZone());
+    for (const g of this.groups) {
+      if (g.name != null) rows.push(this.groupRow(g));
+      if (g.name == null || !g.collapsed) for (const ws of g.workspaces) rows.push(this.wsRow(ws));
+    }
+    // only touch the DOM when something changed: a rebuild under the pointer would
+    // swallow double-clicks and restart animations
+    const html = rows.map((r) => r.outerHTML).join("");
+    if (force || html !== this._listHtml) {
+      this._listHtml = html;
+      this.$list.replaceChildren(...rows);
+    }
+    if (this.$notes.classList.contains("open")) this.fillNotes();
+    const input = this.$list.querySelector("input.rename");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  ungroupZone() {
+    const zone = el("div.ungroup-zone", {
+      text: "No group",
+      on: {
+        dragover: (e) => { e.preventDefault(); zone.classList.add("over"); },
+        dragleave: () => zone.classList.remove("over"),
+        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, this.groups[0]); },
+      },
+    });
+    return zone;
+  }
+
+  refreshProgressClass(ws) {
+    for (const p of ws.panes) p.el.classList.toggle("unread", !!p.unreadAt);
+  }
+
+  renameInput(initial) {
+    const input = el("input.rename", { value: initial || "", spellcheck: "false" });
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      if (save) this.finishRename(input.value.trim());
+      else {
+        this.editing = null;
+        this.refresh(true);
+        this.refocus();
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") finish(true);
+      else if (e.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+    return input;
+  }
+
+  groupRow(g) {
+    const unread = g.workspaces.filter((ws) => ws.unread).length;
+    const editing = this.editing?.group === g;
+    const row = el("div.grp-row", {
+      on: {
+        click: (e) => {
+          if (e.target.tagName === "INPUT") return;
+          g.collapsed = !g.collapsed;
+          this.refresh();
+          this.saveSoon();
+        },
+        dblclick: () => this.startRename({ group: g }),
+        contextmenu: (e) => { e.preventDefault(); this.groupMenu(g); },
+        dragover: (e) => { if (this.dragWs) { e.preventDefault(); row.classList.add("drop-into"); } },
+        dragleave: () => row.classList.remove("drop-into"),
+        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, g); },
+      },
+    },
+    el("span.chev", { text: g.collapsed ? "▸" : "▾" }),
+    el("span.grp-dot", { style: { color: GROUP_COLORS[g.color] }, text: "●" }),
+    editing ? this.renameInput(g.name) : el("span.grp-name", { text: g.name.toUpperCase() }),
+    unread ? el("span.grp-badge", { text: `● ${unread}` }) : null,
+    el("span.grp-count", { text: String(g.workspaces.length) }));
+    if (g.collapsed) {
+      // agent statuses across the group, e.g. "2 Running" "1 Waiting"
+      const counts = new Map();
+      for (const ws of g.workspaces) {
+        for (const { st } of ws.statuses()) {
+          const key = `${st.value}\0${st.color || ""}`;
+          counts.set(key, (counts.get(key) || 0) + 1);
+        }
+      }
+      if (counts.size) {
+        const agg = el("div.grp-agg");
+        for (const [key, n] of [...counts].sort()) {
+          const [value, color] = key.split("\0");
+          agg.append(el("span", { style: { color: resolveColor(color) || "" }, text: `● ${n}\u00a0${value}` }));
+        }
+        return el("div.grp-wrap", row, agg);
+      }
+    }
+    return row;
+  }
+
+  wsRow(ws) {
+    const editing = this.editing?.ws === ws;
+    const statuses = ws.statuses();
+    const parts = [];
+    const cwd = (ws.focused || ws.panes[0])?.cwd();
+    if (ws.branch) {
+      parts.push(`⎇ ${ws.branch}`);
+      if (ws.pr) parts.push(ws.pr);
+    } else if (cwd && cwd !== this.env.home) parts.push(cwd.replace(this.env.home, "~"));
+    if (ws.ports.length) parts.push(ws.ports.slice(0, 4).map((p) => `:${p}`).join(" "));
+    if (ws.panes.length > 1) parts.push(`${ws.panes.length} panes`);
+    if (!parts.length) {
+      const t = (ws.focused || ws.panes[0])?.title;
+      if (t) parts.push(t);
+    }
+    // vendor logos for agents running here, each next to its status pill if it has one
+    const vendors = ws.vendors();
+    const pillFor = new Set();
+    const pills = statuses.map(({ pane, key, st }) => {
+      const v = pane.vendors.includes(key) ? key : null;
+      if (v) pillFor.add(v);
+      const color = resolveColor(st.color);
+      return el("span.pill", {
+        title: `${key}: ${st.value}${ws.panes.length > 1 ? ` in ${pane.fg || basename(pane.cwd())}` : ""}`,
+        style: color ? { color, background: `${color}29` } : {},
+      },
+      v ? vendorIcon(v, 11) : null,
+      st.icon === "spinner" ? el("span.spinner") : st.icon && st.icon.length <= 2 ? el("span", { text: st.icon }) : null,
+      el("span", { text: st.value }));
+    });
+    for (const v of vendors) if (!pillFor.has(v)) pills.unshift(el("span.pill.plain", { title: `${VENDORS[v]?.label || v} running` }, vendorIcon(v, 11), el("span", { text: VENDORS[v]?.label || v })));
+    // what each pane runs, unless an agent pill already says it
+    const cmds = ws.panes.filter((p) => p.fg && !p.vendors.length && !(p.fg.split(" ")[0] in p.status)).map((p) => p.fg);
+    let prog = ws.progress;
+    let hint = null;
+    if (!prog) {
+      const osc = ws.panes.find((p) => p.osc)?.osc;
+      if (osc) {
+        hint = osc.state;
+        prog = { value: osc.pct / 100, label: "" };
+      }
+    }
+    const lastLog = ws.logs[ws.logs.length - 1];
+    const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}`, {
+      draggable: !editing ? "true" : null,
+      style: ws.group.name != null ? { borderLeftColor: GROUP_COLORS[ws.group.color] } : {},
+      on: {
+        click: () => { this.select(ws); },
+        dblclick: () => this.startRename({ ws }),
+        contextmenu: (e) => { e.preventDefault(); this.wsMenu(ws); },
+        dragstart: (e) => {
+          this.dragWs = ws;
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", "maeve-ws");
+          this.hidePreview();
+          // after the drag image is taken, add the "No group" drop zone
+          if (ws.group.name != null) setTimeout(() => this.$list.prepend(this.ungroupZone()), 0);
+        },
+        dragend: () => { this.dragWs = null; this.refresh(true); },
+        dragover: (e) => {
+          if (!this.dragWs || this.dragWs === ws) return;
+          e.preventDefault();
+          const r = row.getBoundingClientRect();
+          const below = e.clientY > r.top + r.height / 2;
+          row.classList.toggle("drop-below", below);
+          row.classList.toggle("drop-above", !below);
+        },
+        dragleave: () => row.classList.remove("drop-above", "drop-below"),
+        drop: (e) => {
+          e.preventDefault();
+          if (!this.dragWs || this.dragWs === ws) return;
+          const r = row.getBoundingClientRect();
+          this.placeWs(this.dragWs, ws.group, ws, e.clientY > r.top + r.height / 2);
+        },
+        mouseenter: () => this.schedulePreview(ws, row),
+        mouseleave: () => this.hidePreview(),
+      },
+    },
+    el("div.ws-top",
+      editing ? this.renameInput(ws.name || ws.displayName()) : el("span.ws-title", { text: ws.displayName() }),
+      ws.unread ? el("span.ws-dot", { text: "●" }) : null),
+    pills.length ? el("div.pills", pills) : null,
+    parts.length ? el("div.ws-meta", { text: parts.join("  ·  ") }) : null,
+    cmds.length ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
+    prog ? el("div.ws-progress",
+      el(`div.bar${hint === 2 ? ".error" : hint === 4 ? ".paused" : hint === 3 ? ".busy" : ""}`,
+        el("div.fill", { style: { width: `${Math.max(0, Math.min(1, prog.value)) * 100}%` } })),
+      prog.label ? el("div.plabel", { text: prog.label }) : null) : null,
+    lastLog ? el(`div.ws-log.log-${lastLog.level}`, {
+      text: lastLog.source ? `${lastLog.source}: ${lastLog.message}` : lastLog.message,
+      title: ws.logs.slice(-10).map((x) => `${ago(x.t)}  [${x.level}] ${x.source ? `${x.source}: ` : ""}${x.message}`).join("\n"),
+    }) : null,
+    ws.note && ws.unread ? el("div.ws-note", { text: ws.note }) : null);
+    return row;
+  }
+
+  // ------------------------------------------------------------ hover preview
+  schedulePreview(ws, row) {
+    clearTimeout(this._prevT);
+    const rect = row.getBoundingClientRect();
+    this._prevT = setTimeout(() => this.showPreview(ws, rect), 450);
+  }
+
+  showPreview(ws, r) {
+    if (this.dragWs || ws === this.cur) return;
+    const shown = [...ws.panes].sort((a, b) => (a === ws.focused ? -1 : b === ws.focused ? 1 : 0)).slice(0, 4);
+    const box = this.$preview;
+    box.replaceChildren();
+    for (const p of shown) {
+      if (ws.panes.length > 1 || p.fg) {
+        const cwd = p.cwd().replace(this.env.home, "~");
+        box.append(el("div.preview-head", { text: p.fg ? `${p.fg}  ·  ${cwd}` : cwd }));
+      }
+      box.append(el("pre.preview-body", { text: p.snapshot() || "(empty)" }));
+    }
+    if (ws.panes.length > shown.length) box.append(el("div.preview-head", { text: `+${ws.panes.length - shown.length} more panes` }));
+    box.style.left = `${r.right + 8}px`;
+    box.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 380))}px`;
+    box.classList.add("show");
+  }
+
+  hidePreview() {
+    clearTimeout(this._prevT);
+    this.$preview.classList.remove("show");
+  }
+}
+
+// ------------------------------------------------------------ icons (symbolic, 16px)
+const ICONS = {
+  sidebar: "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3v10",
+  plus: "M8 3v10M3 8h10",
+  folder: "M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10.9a1 1 0 0 1-1-1zM8 7.5v4M6 9.5h4",
+  "split-right": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 3v10",
+  "split-down": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM1.5 8h13",
+  bell: "M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 13.8a1.6 1.6 0 0 0 3 0",
+};
+function svgIcon(name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("viewBox", "0 0 16 16");
+  s.setAttribute("width", "16");
+  s.setAttribute("height", "16");
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", ICONS[name]);
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", "1.3");
+  p.setAttribute("stroke-linecap", "round");
+  p.setAttribute("stroke-linejoin", "round");
+  s.append(p);
+  return s;
+}
+
+const app = new App();
+window.__maeve = app; // for tests and the devtools console
+app.start();

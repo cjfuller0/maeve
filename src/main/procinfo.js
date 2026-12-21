@@ -1,0 +1,176 @@
+// Process information for panes, on Linux and macOS: the process table, what a pane
+// runs in the foreground, its working directory and listening TCP ports, and which
+// coding-agent vendors are running in it.
+const fs = require("fs");
+const path = require("path");
+const { execFile } = require("child_process");
+
+const IS_MAC = process.platform === "darwin";
+
+function run(cmd, args, timeout = 4000) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout, maxBuffer: 16 << 20 }, (err, stdout) => resolve(err && !stdout ? "" : stdout || ""));
+  });
+}
+
+/** Parses `ps -A -ww -o pid=,ppid=,pgid=,tpgid=,args=` output. */
+function parsePs(text) {
+  const procs = new Map();
+  for (const line of text.split("\n")) {
+    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(.*)$/);
+    if (!m) continue;
+    procs.set(+m[1], { pid: +m[1], ppid: +m[2], pgid: +m[3], tpgid: +m[4], args: m[5] });
+  }
+  const kids = new Map();
+  for (const p of procs.values()) {
+    if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+    kids.get(p.ppid).push(p.pid);
+  }
+  return { procs, kids };
+}
+
+async function psTable() {
+  return parsePs(await run("ps", ["-A", "-ww", "-o", "pid=,ppid=,pgid=,tpgid=,args="]));
+}
+
+function descendants(pid, table) {
+  const out = [pid];
+  for (let i = 0; i < out.length; i++) out.push(...(table.kids.get(out[i]) || []));
+  return out;
+}
+
+const SCRIPT_RUNNERS = new Set(["python", "python3", "node", "bun", "deno", "ruby", "perl", "sh", "bash", "zsh"]);
+
+/** Splits a ps args string into argv (good enough: ps does not keep quoting). */
+const argvOf = (args) => args.trim().split(/\s+/).filter(Boolean);
+
+/** [name, ...args] with script runners unwrapped: `node /x/codex.js` -> codex.js. */
+function programOf(args) {
+  const argv = argvOf(args);
+  if (!argv.length) return [];
+  let name = path.basename(argv[0]).replace(/^-/, ""); // login shells show as -zsh
+  let rest = argv.slice(1);
+  const runner = name.replace(/[\d.]+$/, "");
+  if (SCRIPT_RUNNERS.has(runner) && rest.length && !rest[0].startsWith("-")) {
+    name = path.basename(rest[0]);
+    rest = rest.slice(1);
+  }
+  return [name, ...rest];
+}
+
+/** A short display form of a command line, e.g. 'btop' or 'npm run dev'. */
+function commandLabel(args) {
+  const text = programOf(args).join(" ");
+  return text.length <= 40 ? text : text.slice(0, 39) + "…";
+}
+
+/** What the pane's shell runs in the foreground, or null at the prompt. */
+function foreground(shellPid, table) {
+  const sh = table.procs.get(shellPid);
+  if (!sh || sh.tpgid <= 0 || sh.tpgid === sh.pgid) return null;
+  const leader = table.procs.get(sh.tpgid);
+  if (leader) return commandLabel(leader.args);
+  for (const p of table.procs.values()) if (p.pgid === sh.tpgid) return commandLabel(p.args);
+  return null;
+}
+
+// Coding agents by program name. Order is the vendor colour order in the usage chart.
+const VENDORS = [
+  { id: "claude", label: "Claude", match: (n) => n === "claude" },
+  { id: "codex", label: "Codex", match: (n) => /^codex(\.js)?$|^codex-/.test(n) },
+  { id: "cursor", label: "Cursor", match: (n) => /^cursor-agent/.test(n) },
+  { id: "gemini", label: "Gemini", match: (n) => /^gemini(\.js)?$/.test(n) },
+  { id: "copilot", label: "Copilot", match: (n) => n === "copilot" },
+  { id: "other", label: "Other", match: (n) => /^(aider|opencode|amp|qwen|goose)$/.test(n) },
+];
+
+function vendorOf(args) {
+  const [name, sub] = programOf(args);
+  if (!name) return null;
+  // claude's own background workers live outside the pane; a pane runs the client
+  if (name === "claude" && sub === "bg-pty-host") return null;
+  return VENDORS.find((v) => v.match(name))?.id || null;
+}
+
+/** Working directories of pids. */
+async function cwds(pids) {
+  const out = new Map();
+  if (!pids.length) return out;
+  if (!IS_MAC) {
+    for (const pid of pids) {
+      try {
+        out.set(pid, fs.readlinkSync(`/proc/${pid}/cwd`));
+      } catch {
+        /* gone */
+      }
+    }
+    return out;
+  }
+  const text = await run("lsof", ["-a", "-d", "cwd", "-p", pids.join(","), "-Fpn"]);
+  let cur = null;
+  for (const line of text.split("\n")) {
+    if (line[0] === "p") cur = +line.slice(1);
+    else if (line[0] === "n" && cur) out.set(cur, line.slice(1));
+  }
+  return out;
+}
+
+/** Map pid -> sorted listening TCP ports, for the given pids. */
+async function listeningPorts(pids) {
+  const want = new Set(pids);
+  const out = new Map();
+  const add = (pid, port) => {
+    if (!want.has(pid)) return;
+    if (!out.has(pid)) out.set(pid, new Set());
+    out.get(pid).add(port);
+  };
+  if (IS_MAC) {
+    const text = await run("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]);
+    let cur = null;
+    for (const line of text.split("\n")) {
+      if (line[0] === "p") cur = +line.slice(1);
+      else if (line[0] === "n" && cur) {
+        const m = line.match(/:(\d+)$/);
+        if (m) add(cur, +m[1]);
+      }
+    }
+  } else {
+    const inodes = new Map();
+    for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      let lines;
+      try {
+        lines = fs.readFileSync(f, "utf8").split("\n").slice(1);
+      } catch {
+        continue;
+      }
+      for (const ln of lines) {
+        const x = ln.trim().split(/\s+/);
+        if (x.length > 9 && x[3] === "0A") inodes.set(x[9], parseInt(x[1].split(":").pop(), 16));
+      }
+    }
+    for (const pid of want) {
+      let fds;
+      try {
+        fds = fs.readdirSync(`/proc/${pid}/fd`);
+      } catch {
+        continue;
+      }
+      for (const fd of fds) {
+        try {
+          const link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+          if (link.startsWith("socket:[")) {
+            const port = inodes.get(link.slice(8, -1));
+            if (port) add(pid, port);
+          }
+        } catch {
+          /* closed */
+        }
+      }
+    }
+  }
+  return new Map([...out].map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
+}
+
+module.exports = {
+  parsePs, psTable, descendants, programOf, commandLabel, foreground, vendorOf, VENDORS, cwds, listeningPorts, IS_MAC,
+};
