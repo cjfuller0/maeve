@@ -8,6 +8,10 @@ export class Workspace {
     this.app = app;
     this.id = newId();
     this.group = null;
+    // tree-style sidebar: a workspace can hold child workspaces
+    this.parent = null;
+    this.children = [];
+    this.collapsed = false;
     this.name = name || null;
     this.panes = [];
     this.focused = null;

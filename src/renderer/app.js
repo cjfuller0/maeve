@@ -49,7 +49,7 @@ class App {
       const start = this.env.openCwd || (this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home);
       this.newWorkspace({ cwd: start });
     } else if (this.env.openCwd) {
-      this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0] });
+      this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0], root: true });
     }
     setInterval(() => this.save(), 30_000);
     setInterval(() => this.refresh(), 1000);
@@ -70,7 +70,7 @@ class App {
       el("div.side-top.drag",
         el("div.tools",
           btn("sidebar", `Toggle sidebar (${k("⌘⇧B", "Ctrl+Shift+B")})`, () => this.toggleSidebar()),
-          btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")})`, () => this.newWorkspace()),
+          btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")}; child workspace: ${k("⌥⌘T", "Ctrl+Shift+N")})`, () => this.newWorkspace()),
           btn("folder", `New group (${k("⌘⇧G", "Ctrl+Shift+G")})`, () => this.newGroup({ withWs: this.cur })))),
       this.$list,
       this.$usage);
@@ -95,7 +95,7 @@ class App {
     this.$list.addEventListener("drop", (e) => {
       if (this.dragWs && e.target === this.$list) {
         e.preventDefault();
-        this.placeWs(this.dragWs, this.groups[0]);
+        this.placeWs(this.dragWs, { group: this.groups[0] });
       }
     });
     this.$resizer.addEventListener("pointerdown", (e) => {
@@ -173,7 +173,12 @@ class App {
       font_scale: this.fontScale,
       groups: this.groups.map((g) => ({
         name: g.name, color: g.color, collapsed: g.collapsed,
-        workspaces: g.workspaces.map((ws) => ({ name: ws.name, layout: ws.serialize() })),
+        workspaces: g.workspaces.map(function ser(ws) {
+          const d = { name: ws.name, layout: ws.serialize() };
+          if (ws.children.length) d.children = ws.children.map(ser);
+          if (ws.collapsed) d.collapsed = true;
+          return d;
+        }),
       })),
     };
   }
@@ -198,13 +203,18 @@ class App {
         g = new Group(gd.name, gd.color, gd.collapsed);
         this.groups.push(g);
       }
-      for (const wd of gd.workspaces || []) {
+      const load = (wd, parent) => {
+        let ws = null;
         try {
-          this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name }), g);
+          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name }), g, { parent });
+          ws.collapsed = !!wd.collapsed;
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
         }
-      }
+        // a child whose parent failed to load moves up a level
+        for (const cd of wd.children || []) load(cd, ws || parent);
+      };
+      for (const wd of gd.workspaces || []) load(wd, null);
     }
     const all = this.allWs();
     if (!all.length) return false;
@@ -215,18 +225,47 @@ class App {
   }
 
   // ------------------------------------------------------------ workspaces
+  /** Every workspace, in sidebar order (each one followed by its subtree). */
   allWs() {
-    return this.groups.flatMap((g) => g.workspaces);
+    return this.groups.flatMap((g) => flatTree(g.workspaces));
   }
 
-  addWs(ws, group, after) {
-    ws.group = group;
-    const i = after ? group.workspaces.indexOf(after) : -1;
-    if (i >= 0) group.workspaces.splice(i + 1, 0, ws);
-    else group.workspaces.push(ws);
-    for (const p of ws.panes) this.registerPane(p);
-    this.$stack.append(ws.el);
+  /** The list a workspace sits in: its parent's children, or its group's top level. */
+  siblings(ws) {
+    return ws.parent ? ws.parent.children : ws.group.workspaces;
+  }
+
+  depth(ws) {
+    let d = 0;
+    for (let p = ws.parent; p; p = p.parent) d++;
+    return d;
+  }
+
+  isInside(ws, ancestor) {
+    for (let p = ws; p; p = p.parent) if (p === ancestor) return true;
+    return false;
+  }
+
+  /** Put ws (with its subtree) into a tree: as a child of parent, or at the top level of
+   * group; after the sibling `after`, or at the end. */
+  addWs(ws, group, { parent = null, after = null } = {}) {
+    ws.parent = parent;
+    setGroup(ws, parent ? parent.group : group);
+    const lst = this.siblings(ws);
+    const i = after ? lst.indexOf(after) : -1;
+    if (i >= 0) lst.splice(i + 1, 0, ws);
+    else lst.push(ws);
+    if (!ws.el.isConnected) {
+      for (const p of ws.panes) this.registerPane(p);
+      this.$stack.append(ws.el);
+    }
     return ws;
+  }
+
+  detach(ws) {
+    const lst = this.siblings(ws);
+    lst.splice(lst.indexOf(ws), 1);
+    ws.parent = null;
   }
 
   /** Start a workspace's terminals. Hidden workspaces measure 0x0, so they are laid
@@ -240,10 +279,22 @@ class App {
     if (hidden) requestAnimationFrame(() => ws.el.classList.remove("measuring"));
   }
 
-  newWorkspace({ cwd, group, name, run } = {}) {
-    if (cwd == null) cwd = this.cur?.focused?.cwd() || this.env.home;
-    group = group || this.cur?.group || this.groups[0];
-    const ws = this.addWs(new Workspace(this, { cwd, name, run }), group, group.workspaces.includes(this.cur) ? this.cur : null);
+  /** A new workspace. With parent: the last child of parent (opened from it, like a
+   * link opened from a tab). Otherwise next to the current one, unless group or root
+   * says to start at the top level of a group. */
+  newWorkspace({ cwd, group, name, run, parent = null, root = false } = {}) {
+    if (cwd == null) cwd = (parent || this.cur)?.focused?.cwd() || this.env.home;
+    const ws = new Workspace(this, { cwd, name, run });
+    const cur = this.cur;
+    if (parent) {
+      parent.collapsed = false;
+      this.addWs(ws, null, { parent });
+    } else if (!group && !root && cur) {
+      this.addWs(ws, cur.group, { parent: cur.parent, after: cur });
+    } else {
+      group = group || this.groups[0];
+      this.addWs(ws, group, { after: cur && !cur.parent && cur.group === group ? cur : null });
+    }
     this.select(ws);
     this.saveSoon();
     return ws;
@@ -252,7 +303,12 @@ class App {
   removeWorkspace(ws) {
     const order = this.allWs();
     const idx = order.indexOf(ws);
-    ws.group.workspaces = ws.group.workspaces.filter((x) => x !== ws);
+    // its children move up a level, into its place
+    const lst = this.siblings(ws);
+    const at = lst.indexOf(ws);
+    for (const c of ws.children) c.parent = ws.parent;
+    lst.splice(at, 1, ...ws.children);
+    ws.children = [];
     ws.el.remove();
     const rest = this.allWs();
     if (!rest.length) {
@@ -267,6 +323,7 @@ class App {
   select(ws) {
     if (!ws) return;
     if (ws.group.collapsed) ws.group.collapsed = false;
+    for (let p = ws.parent; p; p = p.parent) p.collapsed = false;
     const prev = this.cur;
     this.cur = ws;
     for (const w of this.allWs()) w.el.classList.toggle("current", w === ws);
@@ -284,12 +341,15 @@ class App {
     if (i >= 0) this.select(order[(i + d + order.length) % order.length]);
   }
 
+  /** Move ws (and its subtree) past its neighbouring sibling. */
   moveWs(ws, delta) {
-    const lst = ws.group.workspaces;
+    const lst = this.siblings(ws);
     const i = lst.indexOf(ws);
     const j = i + delta;
     if (j >= 0 && j < lst.length) {
       [lst[i], lst[j]] = [lst[j], lst[i]];
+    } else if (ws.parent) {
+      return;
     } else {
       // past the end of its group: hop into the neighbouring group
       const gi = this.groups.indexOf(ws.group) + (delta > 0 ? 1 : -1);
@@ -298,23 +358,56 @@ class App {
       lst.splice(i, 1);
       if (delta > 0) target.workspaces.unshift(ws);
       else target.workspaces.push(ws);
-      ws.group = target;
+      setGroup(ws, target);
       target.collapsed = false;
     }
     this.refresh();
     this.saveSoon();
   }
 
-  placeWs(ws, group, target = null, after = false) {
-    ws.group.workspaces = ws.group.workspaces.filter((x) => x !== ws);
-    const lst = group.workspaces;
-    const i = target ? lst.indexOf(target) : -1;
-    if (i >= 0) lst.splice(i + (after ? 1 : 0), 0, ws);
-    else lst.push(ws);
-    ws.group = group;
-    group.collapsed = false;
+  /** Make ws the last child of the sibling above it. */
+  indent(ws) {
+    const lst = this.siblings(ws);
+    const i = lst.indexOf(ws);
+    if (i < 1) return;
+    this.placeWs(ws, { into: lst[i - 1] });
+  }
+
+  /** Move ws up a level, to just after its parent. */
+  outdent(ws) {
+    if (!ws.parent) return;
+    this.placeWs(ws, { target: ws.parent, after: true });
+  }
+
+  /** Move ws with its subtree: into another workspace (as its last child), next to a
+   * target workspace (before it, or after it with after), or to the end of a group. */
+  placeWs(ws, { into = null, target = null, after = false, group = null } = {}) {
     this.dragWs = null;
+    const dest = into || target;
+    if (dest && this.isInside(dest, ws)) return this.refresh(true); // not into its own subtree
+    this.detach(ws);
+    if (into) {
+      into.collapsed = false;
+      this.addWs(ws, null, { parent: into });
+    } else if (target) {
+      ws.parent = target.parent;
+      setGroup(ws, target.group);
+      const lst = this.siblings(target);
+      lst.splice(lst.indexOf(target) + (after ? 1 : 0), 0, ws);
+    } else {
+      this.addWs(ws, group || this.groups[0]);
+    }
+    ws.group.collapsed = false;
     this.refresh(true);
+    this.saveSoon();
+  }
+
+  toggleSubtree(ws) {
+    if (!ws.children.length) return;
+    ws.collapsed = !ws.collapsed;
+    // the current workspace can't stay hidden inside a folded subtree
+    if (ws.collapsed && this.cur !== ws && this.isInside(this.cur, ws)) this.select(ws);
+    this.refresh();
     this.saveSoon();
   }
 
@@ -324,7 +417,7 @@ class App {
     color = color || Object.keys(GROUP_COLORS).find((c) => !used.has(c)) || "blue";
     const g = new Group(name || `Group ${this.groups.length}`, color);
     this.groups.push(g);
-    if (withWs) this.placeWs(withWs, g);
+    if (withWs) this.placeWs(withWs, { group: g });
     else this.refresh();
     if (!name) requestAnimationFrame(() => this.startRename({ group: g }));
     this.saveSoon();
@@ -338,7 +431,7 @@ class App {
 
   deleteGroup(g) {
     for (const ws of g.workspaces) {
-      ws.group = this.groups[0];
+      setGroup(ws, this.groups[0]);
       this.groups[0].workspaces.push(ws);
     }
     this.groups = this.groups.filter((x) => x !== g);
@@ -361,9 +454,13 @@ class App {
     const items = [
       { id: "rename", label: "Rename…" },
       { id: "new", label: "New Workspace Here" },
+      { id: "child", label: "New Child Workspace" },
       null,
       { id: "up", label: "Move Up" },
       { id: "down", label: "Move Down" },
+      ...(this.siblings(ws).indexOf(ws) > 0 ? [{ id: "indent", label: "Indent (Make Child of Above)" }] : []),
+      ...(ws.parent ? [{ id: "outdent", label: "Outdent" }] : []),
+      ...(ws.children.length ? [{ id: "toggle", label: ws.collapsed ? "Expand Children" : "Collapse Children" }] : []),
       ...(ws.group.name != null ? [{ id: "group:0", label: "Remove from Group" }] : []),
       {
         label: "Move to Group", submenu: [
@@ -379,11 +476,15 @@ class App {
     const id = await api.popupMenu(items);
     if (!id) return;
     if (id === "rename") this.startRename({ ws });
-    else if (id === "new") this.newWorkspace({ group: ws.group });
+    else if (id === "new") { this.select(ws); this.newWorkspace(); }
+    else if (id === "child") this.newWorkspace({ parent: ws });
+    else if (id === "indent") this.indent(ws);
+    else if (id === "outdent") this.outdent(ws);
+    else if (id === "toggle") this.toggleSubtree(ws);
     else if (id === "up") this.moveWs(ws, -1);
     else if (id === "down") this.moveWs(ws, 1);
     else if (id === "newgroup") this.newGroup({ withWs: ws });
-    else if (id.startsWith("group:")) this.placeWs(ws, this.groups[+id.slice(6)]);
+    else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
     else if (id === "close") ws.close();
   }
@@ -405,9 +506,9 @@ class App {
     if (!id) return;
     if (id === "rename") this.startRename({ group: g });
     else if (id.startsWith("color:")) g.color = id.slice(6);
-    else if (id === "new") this.newWorkspace({ group: g });
+    else if (id === "new") this.newWorkspace({ group: g, root: true });
     else if (id === "toggle") g.collapsed = !g.collapsed;
-    else if (id === "read") g.workspaces.forEach((ws) => ws.panes.forEach((p) => this.markRead(p)));
+    else if (id === "read") flatTree(g.workspaces).forEach((ws) => ws.panes.forEach((p) => this.markRead(p)));
     else if (id === "up") this.moveGroup(g, -1);
     else if (id === "down") this.moveGroup(g, 1);
     else if (id === "ungroup") this.deleteGroup(g);
@@ -516,8 +617,10 @@ class App {
         }
         break;
       case "new": {
-        const group = msg.group ? this.findGroup(msg.group) : this.groups[0];
-        this.newWorkspace({ cwd: msg.cwd, group, name: msg.name, run: msg.run || null });
+        // run from inside a workspace: the new one is its child (unless a group is named)
+        const from = !msg.group && this.panesById.get(msg.from)?.ws;
+        if (from) this.newWorkspace({ cwd: msg.cwd, parent: from, name: msg.name, run: msg.run || null });
+        else this.newWorkspace({ cwd: msg.cwd, group: msg.group ? this.findGroup(msg.group) : this.groups[0], root: true, name: msg.name, run: msg.run || null });
         break;
       }
       case "set-status":
@@ -592,6 +695,10 @@ class App {
     const scale = (s) => this.setFontScale(s);
     const actions = {
       "new-workspace": () => this.newWorkspace(),
+      "new-child-workspace": () => this.newWorkspace({ parent: ws }),
+      "indent-workspace": () => ws && this.indent(ws),
+      "outdent-workspace": () => ws && this.outdent(ws),
+      "toggle-subtree": () => ws && this.toggleSubtree(ws.children.length ? ws : ws.parent),
       "new-group": () => this.newGroup({ withWs: ws }),
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
@@ -691,7 +798,15 @@ class App {
     if (this.dragWs && this.dragWs.group.name != null) rows.push(this.ungroupZone());
     for (const g of this.groups) {
       if (g.name != null) rows.push(this.groupRow(g));
-      if (g.name == null || !g.collapsed) for (const ws of g.workspaces) rows.push(this.wsRow(ws));
+      if (g.name == null || !g.collapsed) {
+        const walk = (list, depth) => {
+          list.forEach((ws, i) => {
+            rows.push(this.wsRow(ws, depth, i === list.length - 1));
+            if (!ws.collapsed) walk(ws.children, depth + 1);
+          });
+        };
+        walk(g.workspaces, 0);
+      }
     }
     // only touch the DOM when something changed: a rebuild under the pointer would
     // swallow double-clicks and restart animations
@@ -714,7 +829,7 @@ class App {
       on: {
         dragover: (e) => { e.preventDefault(); zone.classList.add("over"); },
         dragleave: () => zone.classList.remove("over"),
-        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, this.groups[0]); },
+        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, { group: this.groups[0] }); },
       },
     });
     return zone;
@@ -747,7 +862,8 @@ class App {
   }
 
   groupRow(g) {
-    const unread = g.workspaces.filter((ws) => ws.unread).length;
+    const all = flatTree(g.workspaces);
+    const unread = all.filter((ws) => ws.unread).length;
     const editing = this.editing?.group === g;
     const row = el("div.grp-row", {
       on: {
@@ -761,18 +877,18 @@ class App {
         contextmenu: (e) => { e.preventDefault(); this.groupMenu(g); },
         dragover: (e) => { if (this.dragWs) { e.preventDefault(); row.classList.add("drop-into"); } },
         dragleave: () => row.classList.remove("drop-into"),
-        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, g); },
+        drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, { group: g }); },
       },
     },
     el("span.chev", { text: g.collapsed ? "▸" : "▾" }),
     el("span.grp-dot", { style: { color: GROUP_COLORS[g.color] }, text: "●" }),
     editing ? this.renameInput(g.name) : el("span.grp-name", { text: g.name.toUpperCase() }),
     unread ? el("span.grp-badge", { text: `● ${unread}` }) : null,
-    el("span.grp-count", { text: String(g.workspaces.length) }));
+    el("span.grp-count", { text: String(all.length) }));
     if (g.collapsed) {
       // agent statuses across the group, e.g. "2 Running" "1 Waiting"
       const counts = new Map();
-      for (const ws of g.workspaces) {
+      for (const ws of all) {
         for (const { st } of ws.statuses()) {
           const key = `${st.value}\0${st.color || ""}`;
           counts.set(key, (counts.get(key) || 0) + 1);
@@ -790,8 +906,9 @@ class App {
     return row;
   }
 
-  wsRow(ws) {
+  wsRow(ws, depth = 0, last = false) {
     const editing = this.editing?.ws === ws;
+    const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
     const parts = [];
     const cwd = (ws.focused || ws.panes[0])?.cwd();
@@ -833,14 +950,18 @@ class App {
       }
     }
     const lastLog = ws.logs[ws.logs.length - 1];
-    const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}`, {
+    const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}${depth ? ".child" : ""}${last ? ".last" : ""}`, {
       draggable: !editing ? "true" : null,
-      style: ws.group.name != null ? { borderLeftColor: GROUP_COLORS[ws.group.color] } : {},
+      style: {
+        ...(ws.group.name != null ? { borderLeftColor: GROUP_COLORS[ws.group.color] } : {}),
+        "--depth": String(depth),
+      },
       on: {
         click: () => { this.select(ws); },
         dblclick: () => this.startRename({ ws }),
         contextmenu: (e) => { e.preventDefault(); this.wsMenu(ws); },
         dragstart: (e) => {
+          e.stopPropagation();
           this.dragWs = ws;
           e.dataTransfer.effectAllowed = "move";
           e.dataTransfer.setData("text/plain", "maeve-ws");
@@ -849,28 +970,40 @@ class App {
           if (ws.group.name != null) setTimeout(() => this.$list.prepend(this.ungroupZone()), 0);
         },
         dragend: () => { this.dragWs = null; this.refresh(true); },
+        // like Tree Style Tab: the top quarter drops above, the bottom quarter below,
+        // the middle makes it a child
         dragover: (e) => {
-          if (!this.dragWs || this.dragWs === ws) return;
+          if (!this.dragWs || this.isInside(ws, this.dragWs)) return;
           e.preventDefault();
-          const r = row.getBoundingClientRect();
-          const below = e.clientY > r.top + r.height / 2;
-          row.classList.toggle("drop-below", below);
-          row.classList.toggle("drop-above", !below);
+          const zone = dropZone(row, e);
+          row.classList.toggle("drop-above", zone === "above");
+          row.classList.toggle("drop-below", zone === "below");
+          row.classList.toggle("drop-into", zone === "into");
         },
-        dragleave: () => row.classList.remove("drop-above", "drop-below"),
+        dragleave: () => row.classList.remove("drop-above", "drop-below", "drop-into"),
         drop: (e) => {
           e.preventDefault();
-          if (!this.dragWs || this.dragWs === ws) return;
-          const r = row.getBoundingClientRect();
-          this.placeWs(this.dragWs, ws.group, ws, e.clientY > r.top + r.height / 2);
+          if (!this.dragWs || this.isInside(ws, this.dragWs)) return;
+          const zone = dropZone(row, e);
+          if (zone === "into") this.placeWs(this.dragWs, { into: ws });
+          else this.placeWs(this.dragWs, { target: ws, after: zone === "below" });
         },
         mouseenter: () => this.schedulePreview(ws, row),
         mouseleave: () => this.hidePreview(),
       },
     },
     el("div.ws-top",
+      ws.children.length ? el("span.twisty", {
+        title: ws.collapsed ? "Expand" : "Collapse",
+        text: ws.collapsed ? "▸" : "▾",
+        on: { click: (e) => { e.stopPropagation(); this.toggleSubtree(ws); }, dblclick: (e) => e.stopPropagation() },
+      }) : null,
       editing ? this.renameInput(ws.name || ws.displayName()) : el("span.ws-title", { text: ws.displayName() }),
-      ws.unread ? el("span.ws-dot", { text: "●" }) : null),
+      hidden.length ? el("span.ws-folded", {
+        title: hidden.map((c) => c.displayName()).join("\n"),
+        text: `+${hidden.length}`,
+      }) : null,
+      ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
     pills.length ? el("div.pills", pills) : null,
     parts.length ? el("div.ws-meta", { text: parts.join("  ·  ") }) : null,
     cmds.length ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
@@ -915,6 +1048,24 @@ class App {
     clearTimeout(this._prevT);
     this.$preview.classList.remove("show");
   }
+}
+
+// ------------------------------------------------------------ tree helpers
+/** Workspaces in sidebar order: each followed by its children, depth first. */
+function flatTree(list) {
+  return list.flatMap((ws) => [ws, ...flatTree(ws.children)]);
+}
+
+/** A subtree belongs to one group. */
+function setGroup(ws, group) {
+  ws.group = group;
+  for (const c of ws.children) setGroup(c, group);
+}
+
+function dropZone(row, e) {
+  const r = row.getBoundingClientRect();
+  const y = (e.clientY - r.top) / r.height;
+  return y < 0.25 ? "above" : y > 0.75 ? "below" : "into";
 }
 
 // ------------------------------------------------------------ icons (symbolic, 16px)

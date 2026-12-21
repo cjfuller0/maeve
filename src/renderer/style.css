@@ -85,6 +85,28 @@ body.mac .side-top { padding-left: 78px; } /* room for the traffic lights */
 .ws-row.selected { background: var(--sel); }
 .ws-row.drop-above { box-shadow: inset 0 2px 0 0 var(--ring); }
 .ws-row.drop-below { box-shadow: inset 0 -2px 0 0 var(--ring); }
+.ws-row.drop-into { box-shadow: inset 0 0 0 2px var(--ring); }
+
+/* tree: children are indented under their parent, with an elbow guide line */
+.ws-row { position: relative; margin-left: calc(var(--depth, 0) * 16px); }
+.ws-row.child::before {
+  content: ""; position: absolute; left: -10px; top: -2px; bottom: 0; width: 8px;
+  border-left: 1px solid rgba(215, 218, 224, 0.18);
+}
+.ws-row.child.last::before { bottom: auto; height: 17px; }
+.ws-row.child::after {
+  content: ""; position: absolute; left: -10px; top: 15px; width: 8px;
+  border-top: 1px solid rgba(215, 218, 224, 0.18);
+}
+.twisty {
+  width: 12px; margin-left: -2px; text-align: center; font-size: 10px; color: var(--muted);
+  cursor: pointer; flex: none;
+}
+.twisty:hover { color: inherit; }
+.ws-folded {
+  font-size: 10.5px; font-weight: 600; color: var(--muted); padding: 0 5px; border-radius: 8px;
+  background: rgba(215, 218, 224, 0.1);
+}
 .ws-top { display: flex; align-items: center; gap: 6px; }
 .ws-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-dot { color: var(--ring); font-size: 9px; }

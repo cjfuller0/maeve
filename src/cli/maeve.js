@@ -200,7 +200,7 @@ async function main(argv) {
       const words = rest.slice(i);
       const quote = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
       const run = words.length === 1 ? words[0] : words.map(quote).join(" ");
-      return send([{ cmd, name: a.name, group: a.group, cwd: path.resolve(a.cwd || process.cwd()), run: run.trim() }]);
+      return send([{ cmd, from: process.env.MAEVE_SURFACE || undefined, name: a.name, group: a.group, cwd: path.resolve(a.cwd || process.cwd()), run: run.trim() }]);
     }
     default:
       console.error(USAGE);

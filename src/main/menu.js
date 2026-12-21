@@ -8,6 +8,7 @@ const IS_MAC = process.platform === "darwin";
 /** command -> [mac accelerator, linux accelerator] */
 const KEYS = {
   "new-workspace": ["Cmd+T", "Ctrl+Shift+T"],
+  "new-child-workspace": ["Cmd+Alt+T", "Ctrl+Shift+N"],
   "new-group": ["Cmd+Shift+G", "Ctrl+Shift+G"],
   "split-right": ["Cmd+D", "Ctrl+Shift+D"],
   "split-down": ["Cmd+Shift+D", "Ctrl+Shift+E"],
@@ -17,6 +18,9 @@ const KEYS = {
   "prev-workspace": ["Cmd+Shift+[", "Ctrl+Shift+["],
   "move-workspace-down": ["Cmd+Ctrl+Down", "Ctrl+Shift+PageDown"],
   "move-workspace-up": ["Cmd+Ctrl+Up", "Ctrl+Shift+PageUp"],
+  "indent-workspace": ["Cmd+Ctrl+Right", "Ctrl+Shift+Alt+Right"],
+  "outdent-workspace": ["Cmd+Ctrl+Left", "Ctrl+Shift+Alt+Left"],
+  "toggle-subtree": ["Cmd+Ctrl+.", "Ctrl+Shift+."],
   "jump-unread": ["Cmd+Shift+U", "Ctrl+Shift+U"],
   "notifications": ["Cmd+Shift+I", "Ctrl+Shift+I"],
   "toggle-sidebar": ["Cmd+Shift+B", "Ctrl+Shift+B"],
@@ -55,6 +59,7 @@ function buildMenu(run) {
       label: "Shell",
       submenu: [
         item("New Workspace", "new-workspace"),
+        item("New Child Workspace", "new-child-workspace"),
         item("New Group", "new-group"),
         { type: "separator" },
         item("Split Right", "split-right"),
@@ -97,6 +102,9 @@ function buildMenu(run) {
         item("Previous Workspace", "prev-workspace"),
         item("Move Workspace Up", "move-workspace-up"),
         item("Move Workspace Down", "move-workspace-down"),
+        item("Indent Workspace", "indent-workspace"),
+        item("Outdent Workspace", "outdent-workspace"),
+        item("Collapse or Expand Children", "toggle-subtree"),
         item("Jump to Unread", "jump-unread"),
         { type: "separator" },
         item("Focus Pane Left", "focus-left"),

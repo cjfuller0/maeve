@@ -54,9 +54,9 @@ test("workspaces, splits, the maeve CLI, agents, usage, groups, quit and restore
   assert.match(await win.textContent(".ws-list"), /INFRA/);
 
   // take it out of its group again: workspaces don't need one
-  await win.evaluate(() => { const a = window.__maeve; a.placeWs(a.cur, a.groups[0]); });
+  await win.evaluate(() => { const a = window.__maeve; a.placeWs(a.cur, { group: a.groups[0] }); });
   assert.equal(await win.evaluate(() => window.__maeve.cur.group.name), null);
-  await win.evaluate(() => { const a = window.__maeve; a.placeWs(a.cur, a.groups.find((g) => g.name === "Infra")); });
+  await win.evaluate(() => { const a = window.__maeve; a.placeWs(a.cur, { group: a.groups.find((g) => g.name === "Infra") }); });
 
   await sleep(500);
   await win.screenshot({ path: path.join(dirs.base, "app.png") });

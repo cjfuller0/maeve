@@ -42,7 +42,13 @@ function withRestoreCommands(data, opts) {
     const run = restoreCommand(id, node.claude || null, opts);
     if (run) node.run = run;
   };
-  for (const g of data.groups || []) for (const ws of g.workspaces || []) walk(ws.layout);
+  const each = (list) => {
+    for (const ws of list || []) {
+      walk(ws.layout);
+      each(ws.children); // child workspaces, as in a tree-style sidebar
+    }
+  };
+  for (const g of data.groups || []) each(g.workspaces);
   return data;
 }
 
