@@ -59,7 +59,10 @@
       ],
       "category": "Development",
       "icon": "icons/maeve.png",
-      "executableName": "maeve"
+      "executableName": "maeve",
+      "executableArgs": [
+        "--ozone-platform=x11"
+      ]
     },
     "directories": {
       "output": "release"

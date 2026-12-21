@@ -20,6 +20,19 @@ const { buildMenu } = require("./menu");
 const IS_MAC = process.platform === "darwin";
 const HOME = os.homedir();
 
+// ---------------------------------------------------------------- display backend
+// Chromium's native Wayland backend can crash its GPU process (SIGILL, exit 132; seen with
+// Electron 45 on an AMD RX 560), which leaves the terminals without WebGL. XWayland is
+// solid. The backend is picked before this code runs, so it can only be chosen on the
+// command line: on a Wayland session with XWayland, start again with --ozone-platform=x11.
+// The installed app's launcher passes it already. MAEVE_OZONE=wayland keeps native Wayland.
+const RELAUNCHING = process.platform === "linux" && !!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY
+  && process.env.MAEVE_OZONE !== "wayland" && !process.argv.some((a) => a.startsWith("--ozone-platform"));
+if (RELAUNCHING) {
+  app.relaunch({ args: [...process.argv.slice(1), "--ozone-platform=x11"] });
+  app.exit(0);
+}
+
 // ---------------------------------------------------------------- paths
 if (process.env.MAEVE_STATE_DIR) app.setPath("userData", process.env.MAEVE_STATE_DIR);
 const RUNTIME_DIR = process.env.MAEVE_RUNTIME_DIR
@@ -386,7 +399,9 @@ function wireIpc() {
 }
 
 // ---------------------------------------------------------------- lifecycle
-if (!app.requestSingleInstanceLock()) {
+if (RELAUNCHING) {
+  // on the way out: the relaunched process does everything
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
