@@ -437,12 +437,12 @@ def _has_transcript(sid):
     return bool(glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{sid}.jsonl")))
 
 
-def _live_claude_sessions(pane_id):
-    """Claude Code background sessions that are still running and were started from
-    this pane, newest first, as (short id, session id). Read from the Claude daemon's
-    roster: each worker's launch args carry Maeve's hook settings, which name the pane.
-    Hooks cannot be trusted for this: attaching fires none, and a dying session's
-    hooks can land on the next Maeve."""
+def _live_claude_sessions(pane_id=None):
+    """Claude Code background sessions that are still running, newest first, as
+    (short id, session id); with pane_id, only those started from that pane. Read from
+    the Claude daemon's roster: each worker's launch args carry Maeve's hook settings,
+    which name the pane. Hooks cannot be trusted for this: attaching fires none, and a
+    dying session's hooks can land on the next Maeve."""
     try:
         with open(os.path.expanduser("~/.claude/daemon/roster.json")) as f:
             workers = json.load(f).get("workers") or {}
@@ -453,7 +453,7 @@ def _live_claude_sessions(pane_id):
         try:
             args = w["dispatch"]["launch"]["args"]
             sid = w["sessionId"]
-            if f"--surface {pane_id} " not in " ".join(map(str, args)) or not _valid_sid(sid):
+            if not _valid_sid(sid) or (pane_id and f"--surface {pane_id} " not in " ".join(map(str, args))):
                 continue
             if not os.path.exists(f"/proc/{int(w['pid'])}"):
                 continue
@@ -466,12 +466,18 @@ def _live_claude_sessions(pane_id):
 def _claude_restore_command(pane_id, saved_sid):
     """What a restored pane runs to get its Claude conversation back, or plain claude.
 
-    1. a live background session from this pane that has a conversation: attach to it
-       (closing Maeve leaves those running), falling back to resuming it;
+    1. the saved session if it is still running in the background, else a running
+       one started from this pane, that has a conversation: attach to it (closing
+       Maeve leaves those running), falling back to resuming it;
     2. else the saved session, if it has a conversation: resume it;
     3. else a fresh claude. A session with no transcript was never used, so there is
        nothing to get back, and `--resume` would fail on it;
     4. None if the pane had no Claude at all."""
+    # The saved session first, wherever it was started: it may be one the user opened
+    # in this pane with `claude attach`, which fires no hooks and has another pane's id.
+    for short, sid in _live_claude_sessions():
+        if sid == saved_sid and _has_transcript(sid):
+            return f"claude attach {short} || claude --resume {sid}"
     for short, sid in _live_claude_sessions(pane_id) if pane_id else []:
         if _has_transcript(sid):
             return f"claude attach {short} || claude --resume {sid}"
