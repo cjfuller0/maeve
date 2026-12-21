@@ -46,8 +46,10 @@ class App {
 
     const saved = await api.loadSession();
     if (!this.restore(saved)) {
-      const start = this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home;
+      const start = this.env.openCwd || (this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home);
       this.newWorkspace({ cwd: start });
+    } else if (this.env.openCwd) {
+      this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0] });
     }
     setInterval(() => this.save(), 30_000);
     setInterval(() => this.refresh(), 1000);

@@ -25,11 +25,14 @@ const HOME = os.homedir();
 // Electron 45 on an AMD RX 560), which leaves the terminals without WebGL. XWayland is
 // solid. The backend is picked before this code runs, so it can only be chosen on the
 // command line: on a Wayland session with XWayland, start again with --ozone-platform=x11.
-// The installed app's launcher passes it already. MAEVE_OZONE=wayland keeps native Wayland.
-const RELAUNCHING = process.platform === "linux" && !!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY
-  && process.env.MAEVE_OZONE !== "wayland" && !process.argv.some((a) => a.startsWith("--ozone-platform"));
+// The installed app's launcher passes it already. MAEVE_OZONE=wayland|x11|headless picks
+// one explicitly.
+const OZONE = process.platform === "linux" && !process.argv.some((a) => a.startsWith("--ozone-platform"))
+  ? process.env.MAEVE_OZONE || (process.env.WAYLAND_DISPLAY && process.env.DISPLAY ? "x11" : null)
+  : null;
+const RELAUNCHING = !!OZONE;
 if (RELAUNCHING) {
-  app.relaunch({ args: [...process.argv.slice(1), "--ozone-platform=x11"] });
+  app.relaunch({ args: [...process.argv.slice(1), `--ozone-platform=${OZONE}`] });
   app.exit(0);
 }
 
@@ -341,8 +344,12 @@ function wireIpc() {
     writeSession(data);
     finishQuit();
   });
+  // `maeve DIR` starts the app with --cwd=DIR: open a workspace there
+  const openArg = process.argv.find((a) => a.startsWith("--cwd="));
+  const openCwd = openArg ? openArg.slice(6) : null;
   ipcMain.handle("env", () => ({
     platform: process.platform, home: HOME, font: process.env.MAEVE_FONT || null, cwd: process.cwd(),
+    openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
   ipcMain.on("pty:write", (_e, id, data) => ptys.get(id)?.proc.write(data));
