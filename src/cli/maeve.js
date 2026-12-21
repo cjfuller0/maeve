@@ -22,9 +22,18 @@ const USAGE = `usage:
   maeve claude-statusline               Claude Code statusline (forwards plan limits)`;
 const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
 
+/** Where the app listens: the same rule as the main process uses. */
+function defaultSocket() {
+  if (process.env.MAEVE_SOCKET) return process.env.MAEVE_SOCKET;
+  const dir = process.env.MAEVE_RUNTIME_DIR
+    || (process.env.XDG_RUNTIME_DIR && process.platform !== "darwin" ? path.join(process.env.XDG_RUNTIME_DIR, "maeve")
+      : path.join(os.tmpdir(), `maeve-${process.getuid()}`));
+  return path.join(dir, "maeve.sock");
+}
+
 function send(msgs, sock) {
   return new Promise((resolve, reject) => {
-    const c = net.createConnection(sock || process.env.MAEVE_SOCKET);
+    const c = net.createConnection(sock || defaultSocket());
     c.setTimeout(2000, () => c.destroy(new Error("timeout")));
     c.on("error", reject);
     c.on("connect", () => c.end(msgs.map((m) => JSON.stringify(m) + "\n").join(""), resolve));
@@ -207,4 +216,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { claudeMessages, parse };
+module.exports = { claudeMessages, parse, defaultSocket };
