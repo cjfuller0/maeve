@@ -6,6 +6,8 @@ const { spawnSpec } = require("../src/main/shell");
 test("hook events map to sidebar messages", () => {
   const m = (ev) => claudeMessages({ session_id: "806d21c3-7f14-48fa", ...ev }, "aaaaaaaaaaaa");
   assert.equal(m({ hook_event_name: "PreToolUse" })[0].value, "Running");
+  assert.equal(m({ hook_event_name: "Stop" })[0].value, "Ready");
+  assert.equal(m({ hook_event_name: "SessionStart" })[0].value, "Ready");
   const stop = m({ hook_event_name: "Stop" });
   assert.deepEqual(stop.map((x) => x.cmd), ["set-status", "notify", "claude-session"]);
   const end = m({ hook_event_name: "SessionEnd", reason: "other" });

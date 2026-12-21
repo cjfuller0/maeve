@@ -5,7 +5,7 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Workspaces** in a sidebar, optionally in coloured, collapsible **groups** (a workspace
   doesn't need a group: drag it to *No group* or use *Remove from Group*).
 - **Split panes** in any workspace.
-- **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Waiting*
+- **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
   through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
   Each agent's vendor logo shows next to its workspace.
 - **Notifications** when an agent needs you: a ring around the pane, the bell panel, the

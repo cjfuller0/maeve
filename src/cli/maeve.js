@@ -76,13 +76,13 @@ function claudeMessages(ev, surface) {
     case "PostToolUse":
       return [status("Running", "green", "spinner"), ...sess];
     case "SessionStart":
-      return [status("Waiting", "blue"), ...sess];
+      return [status("Ready", "blue"), ...sess];
     case "Stop":
-      return [status("Waiting", "blue"), note("Finished, waiting for you"), ...sess];
+      return [status("Ready", "blue"), note("Finished, ready for more"), ...sess];
     case "Notification": {
       const msg = ev.message || "Needs your attention";
       if (ev.notification_type === "idle_prompt" || /waiting for your input/i.test(msg)) {
-        return [status("Waiting", "blue"), ...sess]; // idle reminder: Stop already notified
+        return [status("Ready", "blue"), ...sess]; // idle reminder: Stop already notified
       }
       return [status("Needs input", "orange", "!"), note(msg), ...sess];
     }
