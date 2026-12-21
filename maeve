@@ -1126,7 +1126,10 @@ class Maeve(Adw.Application):
 # Maeve's claude wrapper: runs the real claude with hooks that show its status
 # (Running / Needs input / Waiting) in Maeve's sidebar. MAEVE_CLAUDE_HOOKS=0 skips them.
 here=$(cd "$(dirname "$0")" && pwd)
-real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -); command -v claude)
+# Drop this dir from PATH for good, not just for the lookup: with two Maeve wrapper dirs
+# on PATH (a Maeve started inside another) each would find the other forever.
+PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$here" | paste -sd: -); export PATH
+real=$(command -v claude)
 if [ -z "$real" ]; then echo "claude: command not found" >&2; exit 127; fi
 case "$MAEVE_SURFACE" in *[!0-9a-f]*|"") exec "$real" "$@";; esac
 # Subcommands (attach, agents, logs...) must come first: after --settings, claude reads
