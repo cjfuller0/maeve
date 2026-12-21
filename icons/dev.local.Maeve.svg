@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34395a"/>
+      <stop offset="1" stop-color="#1b1e2e"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e4e7f0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <!-- whiskers (behind head) -->
+  <g stroke="#c9cee0" stroke-width="3.5" stroke-linecap="round">
+    <line x1="92" y1="166" x2="34" y2="154"/>
+    <line x1="92" y1="174" x2="36" y2="180"/>
+    <line x1="164" y1="166" x2="222" y2="154"/>
+    <line x1="164" y1="174" x2="220" y2="180"/>
+  </g>
+  <!-- ears -->
+  <path d="M58 132 L66 50 Q70 44 76 48 L124 88 Z" fill="url(#fur)"/>
+  <path d="M198 132 L190 50 Q186 44 180 48 L132 88 Z" fill="url(#fur)"/>
+  <path d="M74 106 L78 66 L108 90 Z" fill="#f6b8c8"/>
+  <path d="M182 106 L178 66 L148 90 Z" fill="#f6b8c8"/>
+  <!-- head -->
+  <ellipse cx="128" cy="146" rx="76" ry="64" fill="url(#fur)"/>
+  <!-- eyes -->
+  <ellipse cx="98" cy="140" rx="12" ry="14" fill="#5cc8e8"/>
+  <ellipse cx="158" cy="140" rx="12" ry="14" fill="#5cc8e8"/>
+  <ellipse cx="98" cy="141" rx="4" ry="11" fill="#1b1e2e"/>
+  <ellipse cx="158" cy="141" rx="4" ry="11" fill="#1b1e2e"/>
+  <circle cx="102" cy="134" r="3" fill="#ffffff"/>
+  <circle cx="162" cy="134" r="3" fill="#ffffff"/>
+  <!-- nose and mouth -->
+  <path d="M120 164 L136 164 L128 173 Z" fill="#f08aa6"/>
+  <path d="M128 173 Q122 184 112 180 M128 173 Q134 184 144 180" fill="none" stroke="#9aa0b8" stroke-width="3" stroke-linecap="round"/>
+</svg>
