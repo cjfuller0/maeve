@@ -1442,6 +1442,12 @@ class App {
     return ws;
   }
 
+  /** A link that was clicked: where the settings say, or with Shift the other place. */
+  openLink(url, ws, e) {
+    if (/^https?:/i.test(url) && (this.settings["open-links-in"] === "maeve") !== !!e?.shiftKey) this.openBrowser(url, ws);
+    else api.openExternal(url);
+  }
+
   /** A page beside the terminals: in the workspace's browser pane, or a new one. */
   openBrowser(url = null, ws = this.cur) {
     if (!ws) return;
@@ -1455,22 +1461,23 @@ class App {
 
   openFind(p) {
     if (p.kind === "review") return;
-    if (p.kind === "files") return p.$find.focus();
+    if (p.kind === "files" && !p.finder) return p.$find.focus();
     p.el.querySelector(".find")?.remove();
     const input = el("input.find-input", { placeholder: "Find", spellcheck: "false" });
     const close = () => {
       bar.remove();
-      if (page) p.view.stopFindInPage("clearSelection");
+      if (p.finder) p.finder.clear();
+      else if (page) p.view.stopFindInPage("clearSelection");
       else p.search.clearDecorations();
       p.focus();
     };
     const page = p.kind === "browser";
-    const go = (back) => (page ? input.value && p.view.findInPage(input.value, { forward: !back }) : back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
+    const go = (back) => (p.finder ? p.finder.go(input.value, back) : page ? input.value && p.view.findInPage(input.value, { forward: !back }) : back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") close();
       else if (e.key === "Enter") go(e.shiftKey);
     });
-    input.addEventListener("input", () => { if (!page) this.lastFind = input.value; go(false); });
+    input.addEventListener("input", () => { if (!page && !p.finder) this.lastFind = input.value; go(false); });
     const bar = el("div.find", input,
       el("button.tool", { title: "Previous", on: { click: () => go(true) } }, "↑"),
       el("button.tool", { title: "Next", on: { click: () => go(false) } }, "↓"),

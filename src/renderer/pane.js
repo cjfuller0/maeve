@@ -66,8 +66,7 @@ export class Pane {
     this.term.loadAddon(this.search);
     this.term.loadAddon(new WebLinksAddon((e, url) => {
       if (app.settings["link-click"] === "modifier" && !(mac ? e.metaKey : e.ctrlKey) && !e.shiftKey) return;
-      if ((app.settings["open-links-in"] === "maeve") !== e.shiftKey) app.openBrowser(url, this.ws);
-      else api.openExternal(url);
+      app.openLink(url, this.ws, e);
     }));
     this.serializer = new SerializeAddon();
     this.term.loadAddon(this.serializer);

@@ -21,6 +21,7 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { ruby } from "@codemirror/legacy-modes/mode/ruby";
 import { el, newId, basename } from "./util.js";
 import { ask } from "./dialog.js";
+import { isMarkdown, mediaType, markdownPage, mediaPage, PageFind } from "./preview.js";
 
 const api = window.maeve;
 
@@ -36,6 +37,13 @@ function language(file) {
   if (Object.hasOwn(known, ext)) return known[ext]();
   const old = { sh: shell, bash: shell, zsh: shell, fish: shell, toml, ini: toml, conf: toml, rb: ruby };
   return Object.hasOwn(old, ext) ? StreamLanguage.define(old[ext]) : [];
+}
+
+/** The parser for a language by its name in Markdown, or null. */
+function codeParser(name) {
+  const known = { javascript: "js", typescript: "ts", python: "py", shell: "sh", console: "sh", rust: "rs", golang: "go", "c++": "cpp", ruby: "rb", dockerfile: "dockerfile" };
+  const l = language(name === "dockerfile" ? name : `x.${Object.hasOwn(known, name) ? known[name] : name}`);
+  return l.language?.parser || l.parser || null;
 }
 
 const join = (dir, name) => `${dir.replace(/\/$/, "")}/${name}`;
@@ -55,11 +63,12 @@ export class FilesPane {
     });
     this.$name = el("span.fl-name");
     this.$state = el("span.rv-sum");
+    this.$see = el("button.set-btn", { hidden: true, on: { click: () => this.setPreview(!this.previewing) } });
     this.$save = el("button.set-btn.dlg-ok", { text: "Save", hidden: true, on: { click: () => this.save() } });
     this.$tree = el("div.fl-tree", { role: "tree", tabindex: "0", "aria-label": "Files", on: { focusin: () => app.onPaneFocus(this) } });
     this.$edit = el("div.fl-edit", { on: { focusin: () => app.onPaneFocus(this) } });
     this.el = el("div.pane.browser.files",
-      el("div.br-bar", this.$find, this.$name, this.$state, this.$save, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
+      el("div.br-bar", this.$find, this.$name, this.$state, this.$see, this.$save, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
       el("div.fl-body", this.$tree, this.$edit));
     this.el.pane = this;
   }
@@ -83,6 +92,7 @@ export class FilesPane {
   say(text) {
     this.view?.destroy();
     this.view = null;
+    this.page = null;
     this.$edit.replaceChildren(el("div.notes-empty", { text }));
     this.drawState();
   }
@@ -150,6 +160,15 @@ export class FilesPane {
     if (file === this.file && this.view) return this.goto(line);
     this.file = file;
     this.drawTree();
+    this.page = null;
+    if (/\.pdf$/i.test(file) && !this.ws.ssh) {
+      this.say("Open beside this");
+      return void this.app.openBrowser(`file://${encodeURI(file).replace(/[?#]/g, encodeURIComponent)}`, this.ws);
+    }
+    // a picture that is also text can be edited too
+    const type = mediaType(file);
+    if (type && !(type === "image/svg+xml" && line)) return this.showMedia(file);
+    this.previewing = isMarkdown(file) && !line;
     const r = await api.files("read", file, this.ws.ssh);
     if (this.file !== file) return;
     if (r.error) return this.say(r.error);
@@ -169,14 +188,71 @@ export class FilesPane {
     });
     this.$edit.replaceChildren(this.view.dom);
     this.note = r.ok.fresh ? "new file" : "";
+    if (r.ok.fresh) this.previewing = false;
     this.drawState();
-    this.goto(line);
+    if (this.previewing) await this.drawPage();
+    else this.goto(line);
     this.app.refreshSoon();
     this.app.saveSoon();
   }
 
+  async showMedia(file) {
+    const at = (await api.files("stamp", file, this.ws.ssh)).ok;
+    const page = await mediaPage(file, this.ws.ssh);
+    if (this.file !== file) return;
+    this.view?.destroy();
+    this.view = null;
+    this.stamp = at;
+    this.page = page;
+    this.page.tabIndex = 0;
+    this.$edit.replaceChildren(page);
+    this.note = "";
+    this.drawState();
+    this.app.refreshSoon();
+    this.app.saveSoon();
+  }
+
+  /** Between a page and its source. */
+  setPreview(on) {
+    if (!this.view && /\.svg$/i.test(this.file || "")) return this.show(this.file, 1);
+    if (/\.svg$/i.test(this.file || "")) return this.dirty ? this.save() : this.showMedia(this.file);
+    if (!this.view) return;
+    this.previewing = on;
+    if (on) return this.drawPage();
+    this.page = null;
+    this.$edit.replaceChildren(this.view.dom);
+    this.drawState();
+    this.view.focus();
+  }
+
+  /** What is in the editor, saved or not, as a page. */
+  async drawPage() {
+    const turn = (this.pageTurn = (this.pageTurn || 0) + 1);
+    const text = this.view.state.doc.toString();
+    const { page, done } = await markdownPage(text, {
+      file: this.file, host: this.ws.ssh, dark: this.app.theme.dark, language: codeParser,
+      open: (path) => this.show(path), browse: (url, e) => this.app.openLink(url, this.ws, e),
+    });
+    // whole before it shows, or a page that is redrawn would jump about
+    await Promise.race([done, new Promise((r) => setTimeout(r, this.page ? 3000 : 150))]);
+    if (turn !== this.pageTurn || !this.previewing) return;
+    const top = this.page?.scrollTop || 0;
+    const had = this.page?.contains(document.activeElement);
+    const first = !this.page;
+    this.page = page;
+    page.tabIndex = 0;
+    this.$edit.replaceChildren(page);
+    page.scrollTop = top;
+    if (first || had) page.focus({ preventScroll: true });
+    this.drawState();
+  }
+
   goto(line) {
     if (!this.view) return;
+    if (this.previewing) {
+      if (!line) return this.page?.focus({ preventScroll: true });
+      this.setPreview(false);
+    }
     if (line) {
       const at = this.view.state.doc.line(Math.min(line, this.view.state.doc.lines)).from;
       this.view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
@@ -186,7 +262,10 @@ export class FilesPane {
 
   drawState() {
     const { dirty } = this;
-    this.$name.textContent = this.file && this.view ? `${dirty ? "● " : ""}${this.file.startsWith(`${this.dir}/`) ? this.file.slice(this.dir.length + 1) : this.file}` : "";
+    const other = this.view ? isMarkdown(this.file) || /\.svg$/i.test(this.file) : /\.svg$/i.test(this.file || "") && this.page;
+    this.$see.hidden = !other;
+    this.$see.textContent = this.page ? "Edit" : "Preview";
+    this.$name.textContent = this.file && (this.view || this.page) ? `${dirty ? "● " : ""}${this.file.startsWith(`${this.dir}/`) ? this.file.slice(this.dir.length + 1) : this.file}` : "";
     this.$name.title = this.file || "";
     this.$state.textContent = this.note || "";
     this.$save.hidden = !dirty;
@@ -213,6 +292,11 @@ export class FilesPane {
   /** Keep up with what agents do to the tree and the open file. */
   async look() {
     if (!this.$find.value) this.drawTree();
+    if (this.page && !this.view && this.file) {
+      const now = (await api.files("stamp", this.file, this.ws.ssh)).ok;
+      if (now && now !== this.stamp && !this.view) this.showMedia(this.file);
+      return;
+    }
     if (!this.view || this.saving) return;
     const { file } = this;
     const { ok } = await api.files("stamp", file, this.ws.ssh);
@@ -229,6 +313,12 @@ export class FilesPane {
     this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: this.saved }, selection: { anchor: at } });
     this.note = "";
     this.drawState();
+    if (this.previewing) this.drawPage();
+  }
+
+  /** For the find bar, while a page shows. */
+  get finder() {
+    return this.page?.classList.contains("md") ? (this._finder ||= new PageFind(() => this.page)) : null;
   }
 
   // ---- what panes have in common
@@ -236,7 +326,7 @@ export class FilesPane {
   activity() { return null; }
   cwd() { return this.dir; }
   hasFocus() { return this.el.contains(document.activeElement); }
-  focus() { (this.view || this.$tree).focus(); }
+  focus() { (this.page || this.view || this.$tree).focus(); }
   refit() { this.view?.requestMeasure(); }
   text() { return this.view ? this.view.state.doc.toString() : ""; }
   snapshot() { return this.text().split("\n").slice(0, 24).join("\n"); }

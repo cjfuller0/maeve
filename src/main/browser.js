@@ -38,7 +38,7 @@ function guard(win, own = () => ({})) {
   prepare(PARTITION);
   win.webContents.on("will-attach-webview", (e, prefs, params) => {
     delete prefs.preload;
-    Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true });
+    Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, plugins: true }); // plugins: the PDF viewer
     if (!ready.has(params.partition) || !isWeb(params.src || "about:blank")) e.preventDefault();
   });
   win.webContents.on("did-attach-webview", (_e, wc) => {

@@ -61,6 +61,17 @@ async function read(file, host) {
   return { text, stamp: was };
 }
 
+/** A picture, film or sound, in base64. */
+async function media(file, host) {
+  const was = await stamp(file, host);
+  if (was === null) throw new Error("that file is gone");
+  if (Number(was.split(".").pop()) > 60 << 20) throw new Error("too large to show here (over 60 MB)");
+  if (!host) return (await fs.promises.readFile(expand(file))).toString("base64");
+  const r = await host.exec(["sh", "-c", 'base64 < "$1"', "sh", file]);
+  if (r.code) throw new Error(r.err.trim() || "it can't be read");
+  return r.out.replace(/\s+/g, "");
+}
+
 /** Save, unless it isn't the version that was read any more. */
 async function write(file, text, was, host) {
   if (await stamp(file, host) !== was) throw Object.assign(new Error("it was changed by something else since you opened it"), { conflict: true });
@@ -112,4 +123,4 @@ async function locate(dir, name, host) {
   return (await stamp(host ? file.replace(/^~(?=\/)/, host.home) : file, host)) === null ? null : expand(file);
 }
 
-module.exports = { list, stamp, read, write, find, locate };
+module.exports = { list, stamp, read, media, write, find, locate };

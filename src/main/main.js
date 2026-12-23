@@ -952,7 +952,7 @@ function wireIpc() {
   ipcMain.handle("git:is-worktree", outcome((dir, host) => review.isWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
   ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
-  const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, write: files.write, find: files.find, locate: files.locate };
+  const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, media: files.media, write: files.write, find: files.find, locate: files.locate };
   ipcMain.handle("files", outcome((op, ...args) => {
     if (!Object.hasOwn(FILE_OPS, op)) throw new Error("no such thing");
     const host = args.pop();
