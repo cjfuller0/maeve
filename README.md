@@ -52,6 +52,12 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
 - **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
   step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
+- **Jira tickets** that a conversation with an agent is about, as links under its workspace. They
+  come from Claude Code's and Codex's logs, the screen of other agents, and the branch's name.
+  Where your Jira is, Maeve learns from links you paste or your agent's Jira tools; otherwise
+  the first click asks (or set `jira-url`). Nothing is sent to Jira. Right-click one that is wrong.
+- **Your look**: a theme or icon for one workspace, see-through windows, the colours of statuses
+  and dividers, and *Only the Terminals* to hide everything else.
 - **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, plus the GPU
   while a local model is loaded (Ollama, llama.cpp, vLLM, LM Studio, MLX and others).
   GPU readings cover NVIDIA and AMD on Linux, and macOS.
@@ -112,6 +118,9 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Resize pane | ⌘⇧⌥ arrows | Ctrl+Shift+arrows |
 | Select with the keyboard | ⌘⇧Space | Ctrl+Shift+Space |
 | Workspace 1–9 (9 = last) | ⌘1–9 | Alt+1–9 |
+| Last used workspace | Ctrl+Tab | Ctrl+Tab |
+| Next / previous tab, on a touchpad | swipe sideways with two fingers | the same |
+| Only the terminals | ⌘⇧⌥Enter | Ctrl+Shift+Alt+Enter |
 | Next / previous workspace | ⌘⇧] / ⌘⇧[ | Ctrl+Shift+] / [ |
 | Focus pane in a direction | ⌘⌥ arrows | Ctrl+Alt+arrows |
 | Jump to latest unread | ⌘⇧U | Ctrl+Shift+U |
@@ -126,10 +135,12 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Previous / next command | ⌘↑ / ⌘↓ | Ctrl+Shift+Alt+↑ / ↓ |
 | Click in the browser by letters | ⌘⌥F | Ctrl+Alt+F |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
+| Copy wrapped text as one line | ⌘⇧⌥C | Ctrl+Shift+Alt+C |
+| Menu in a terminal | right-click | right-click (with Shift where a program uses the mouse) |
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
 
 Change any of them with the `shortcuts` setting, e.g. `shortcuts = split-right: Ctrl+Alt+S, find: none`;
-`maeve config keys` lists the names. `global-shortcut` shows or hides Maeve from any app; on
+`maeve config keys` lists the names. `workspace-keys` and `tab-keys` choose what goes with 1–9. `global-shortcut` shows or hides Maeve from any app; on
 Wayland, bind `maeve toggle` in your desktop's settings instead.
 
 Shift+Enter sends a newline to Claude Code, Codex and similar agents. On macOS, Option is Alt; if you
@@ -152,7 +163,7 @@ maeve note [PANE] [TEXT]                  the workspace's notes: read, or add a 
 maeve teams [CLAUDE ARGS]                 Claude Code agent teams, with teammates as splits
 maeve layout save NAME | open NAME | list, or tiled | main-vertical | ...
 maeve zoom | swap | resize | move         arrange panes
-maeve workspace [PANE] [--color C] [--about TEXT] [--pin] ...
+maeve workspace [PANE] [--color C] [--about TEXT] [--theme T] [--icon I] [--pin] ...
 maeve resume set COMMAND...               what this terminal runs again after a reboot
 maeve events                              what happens, as JSON lines
 maeve completion bash | zsh | fish        for terminals outside Maeve; its own have it

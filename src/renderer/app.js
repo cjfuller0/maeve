@@ -10,6 +10,7 @@ import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
 import { shortcuts, readKeyList, pressed, numberKeys, IN_BROWSER } from "../shared/keys.js";
 import { readHighlights } from "../shared/highlights.js";
 import { oneLine } from "../shared/text.js";
+import { readSite } from "../shared/tickets.js";
 import { NAMES as COLOURS, readColour, readFolderColours, readStatusColours, statusColour } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
@@ -47,7 +48,7 @@ const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed
 function savedWs(ws) {
   const d = {
     name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
-    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}), ...(ws.theme ? { theme: ws.theme } : {}), ...(ws.icon ? { icon: ws.icon } : {}),
+    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}), ...(ws.theme ? { theme: ws.theme } : {}), ...(ws.icon ? { icon: ws.icon } : {}), ...(ws.notTickets?.length ? { notTickets: ws.notTickets } : {}),
   };
   if (ws.children.length) d.children = ws.children.map(savedWs);
   if (ws.collapsed) d.collapsed = true;
@@ -345,6 +346,7 @@ class App {
           ws.pinned = !!wd.pinned;
           ws.muted = !!wd.muted;
           ws.icon = readIcon(wd.icon);
+          ws.notTickets = Array.isArray(wd.notTickets) ? wd.notTickets.map(String) : [];
           ws.notes = String(wd.notes || "");
           ws.panes.find((p) => p.kind === "notes")?.show();
         } catch (e) {
@@ -993,7 +995,57 @@ class App {
       ws.pr = g?.pr || null;
       ws.ci = g?.ci || null;
     }
+    this.lookForTickets();
     this.refresh();
+  }
+
+  /** Ask which tickets the agents' conversations are about, every few seconds. */
+  async lookForTickets() {
+    if (!this.settings["show-tickets"] || this.lookingForTickets || Date.now() - (this.ticketsAt || 0) < 4000) return;
+    // one whose agent is gone keeps what was found
+    const panes = [...this.panesById.values()].filter((p) => p.term && p.vendors.length);
+    if (!panes.length) return;
+    this.lookingForTickets = true;
+    this.ticketsAt = Date.now();
+    const own = (p) => !p.ws.ssh && ((p.vendors.includes("claude") && p.claude) || (p.vendors.includes("codex") && p.codex));
+    const found = await api.tickets(panes.map((p) => ({
+      id: p.id, claude: p.vendors.includes("claude") && !p.ws.ssh ? p.claude : null, agent: p.vendors[0], branch: p.git?.branch || null, screen: own(p) ? null : p.text(Infinity).slice(-60_000),
+    })));
+    this.lookingForTickets = false;
+    for (const p of panes) if (found[p.id]) p.tickets = found[p.id];
+    this.refreshSoon();
+  }
+
+  /** A workspace's tickets, once each. */
+  ticketsOf(ws) {
+    const all = new Map();
+    for (const p of [ws.focused, ...ws.panes]) for (const t of p?.tickets || []) if (!all.has(t.key) && !ws.notTickets?.includes(t.key)) all.set(t.key, t);
+    return [...all.values()].slice(0, 3);
+  }
+
+  async openTicket(ws, t, e) {
+    if (t.url) return this.openLink(t.url, ws, e);
+    for (let value = ""; ;) {
+      value = await ask({ title: "Where is your Jira?", text: `Its address, to link to ${t.key}. It is kept in the settings.`, value, input: true, placeholder: "https://example.atlassian.net", ok: "Open" });
+      const site = value == null ? null : readSite(value);
+      if (value == null) return;
+      if (!site) continue;
+      await this.changeSettings({ "jira-url": site });
+      this.ticketsAt = 0;
+      this.lookForTickets();
+      return this.openLink(`${site}/browse/${t.key}`, ws, e);
+    }
+  }
+
+  async ticketMenu(ws, t) {
+    const id = await api.popupMenu([{ id: "open", label: `Open ${t.key}` }, { id: "copy", label: "Copy Link", enabled: !!t.url }, null, { id: "not", label: "Not About This One" }]);
+    if (id === "open") this.openTicket(ws, t);
+    else if (id === "copy") navigator.clipboard.writeText(t.url);
+    else if (id === "not") {
+      ws.notTickets = [...(ws.notTickets || []), t.key].slice(-50);
+      this.refresh(true);
+      this.saveSoon();
+    }
   }
 
   /** What to call a pane's agent. */
@@ -1835,6 +1887,7 @@ class App {
     const editing = this.editing?.ws === ws;
     const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
+    const tickets = this.ticketsOf(ws);
     const parts = [];
     const link = ws.ssh && this.links.get(ws.ssh)?.state;
     const cwd = (ws.focused || ws.panes[0])?.cwd();
@@ -1969,6 +2022,14 @@ class App {
     ws.about ? el("div.ws-about", { text: ws.about, title: ws.about }) : null,
     pills.length ? el("div.pills", pills) : null,
     parts.length || ports.length ? el("div.ws-meta.with-ports", parts.length ? el("span", { text: parts.join("  ·  ") }) : null, ports) : null,
+    this.settings["show-tickets"] && tickets.length ? el("div.ws-tickets", tickets.map((t) => el("button.ws-ticket", {
+      title: `${t.title ? `${t.key}: ${t.title}\n` : ""}${t.url || "Click to say where your Jira is"}`,
+      on: {
+        click: (e) => { e.stopPropagation(); this.openTicket(ws, t, e); },
+        dblclick: (e) => e.stopPropagation(),
+        contextmenu: (e) => { e.preventDefault(); e.stopPropagation(); this.ticketMenu(ws, t); },
+      },
+    }, el("b", { text: t.key }), t.title ? el("span", { text: t.title }) : null))) : null,
     ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
     cmds.length && this.settings["show-commands"] ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
     this.settings["show-preview"] ? el("div.ws-mini", { "data-ws": ws.id, style: { height: `${miniHeight}px` } }) : null,

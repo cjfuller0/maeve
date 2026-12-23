@@ -306,6 +306,11 @@ input.rename {
 .rv-log .rv-subject { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-log .rv-when, .rv-log code { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .rv-message { padding: 8px 14px; white-space: pre-wrap; }
+.ws-tickets { display: flex; flex-wrap: wrap; gap: 3px 6px; margin-top: 3px; }
+.ws-ticket { display: flex; gap: 5px; max-width: 100%; padding: 0; border: 0; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.ws-ticket b { flex: none; color: var(--blue); font-weight: 600; }
+.ws-ticket span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-ticket:hover b { text-decoration: underline; }
 .ws-icon { flex: none; font-size: 13px; }
 body.no-top .main-top, body.focus-mode .main-top, body.focus-mode .sidebar, body.focus-mode .side-resizer, body.focus-mode .foot { display: none; }
 body.see-through { background: transparent; }
