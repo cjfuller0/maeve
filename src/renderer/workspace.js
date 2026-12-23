@@ -4,8 +4,11 @@
 import { Pane } from "./pane.js";
 import { BrowserPane } from "./browser.js";
 import { ReviewPane } from "./review.js";
+import { FilesPane } from "./files.js";
 import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
 import { folderColour } from "../shared/colours.js";
+
+const AGENTS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
 
 export class Workspace {
   constructor(app, { layout, cwd, name, run, url, ssh } = {}) {
@@ -147,7 +150,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, status: node?.status }, this.app);
+    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -183,12 +186,18 @@ export class Workspace {
     });
   }
 
-  serialize() {
+  /** with commands: what each terminal runs too, for a saved layout. */
+  serialize(commands = false) {
     const ser = (n) => {
       if (n.split) return { split: n.split, ratio: Math.round(n.ratio * 1000) / 1000, a: ser(n.a), b: ser(n.b) };
       if (n.pane.serialize) return n.pane.serialize();
       const leaf = { cwd: n.pane.cwd(), id: n.pane.id };
       if (n.pane.name) leaf.name = n.pane.name;
+      if (commands) {
+        const run = n.pane.vendors[0] ? AGENTS[n.pane.vendors[0]] : n.pane.fg && !n.pane.fg.endsWith("…") ? n.pane.fg : null;
+        if (run) leaf.run = run;
+      }
+      if (n.pane.codex) leaf.codex = n.pane.codex;
       if (n.pane.claude) leaf.claude = n.pane.claude;
       if (Object.keys(n.pane.status).length) leaf.status = n.pane.status;
       return leaf;
@@ -227,11 +236,11 @@ export class Workspace {
     return n;
   }
 
-  split(dir, { from, cwd, run, url, review, focus = true } = {}) {
+  split(dir, { from, cwd, run, url, review, files, focus = true } = {}) {
     const p = from || this.focused || this.panes[this.panes.length - 1];
     const found = this._find(p);
     if (!found) return;
-    const fresh = review ? new ReviewPane(this, { dir: review }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
+    const fresh = files ? new FilesPane(this, files, this.app) : review ? new ReviewPane(this, { dir: review }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
     this.panes.push(fresh);
     this.app.registerPane(fresh);
     this._insert(p, { pane: fresh }, dir);
@@ -286,6 +295,7 @@ export class Workspace {
 
   /** The pane's shell exited: drop it, collapsing its split. */
   closePane(p) {
+    this.app.remember(this, p);
     const was = this._remove(p);
     if (!was) return;
     this.app.forgetPane(p);
@@ -482,7 +492,7 @@ function clamp(f) {
 }
 
 /** A tree's panes, in order. */
-function panesIn(n) {
+export function panesIn(n) {
   return n.split ? [...panesIn(n.a), ...panesIn(n.b)] : [n.pane];
 }
 

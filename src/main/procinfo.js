@@ -171,6 +171,29 @@ async function listeningPorts(pids) {
   return new Map([...out].map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
 }
 
+/** The Codex conversation that one of these processes has open, by its log's name. Only
+ * where /proc shows open files. */
+function codexSession(pids, table) {
+  for (const pid of pids) {
+    if (vendorOf(table.procs.get(pid)?.args || "") !== "codex") continue;
+    let fds = [];
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const m = fs.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/\/rollout-[^/]*?-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/);
+        if (m) return m[1];
+      } catch {
+        /* closed since */
+      }
+    }
+  }
+  return null;
+}
+
 /** The ports worth showing of a terminal's programs: [{port, name}]. Not those an agent
  * itself listens on (for its editor, say): only what is started from it. */
 function servers(pids, table, portsOf, not = new Set()) {
@@ -192,6 +215,6 @@ function serverName(args) {
 }
 
 module.exports = {
-  servers,
+  servers, codexSession,
   parsePs, psTable, descendants, programOf, commandLabel, foreground, vendorOf, VENDORS, cwds, listeningPorts, IS_MAC,
 };

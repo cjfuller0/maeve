@@ -2,12 +2,12 @@
 // agent status, and the usage panel.
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
-import { Workspace } from "./workspace.js";
+import { Workspace, panesIn } from "./workspace.js";
 import { UsagePanel } from "./usage.js";
 import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
-import { shortcuts, readKeyList } from "../shared/keys.js";
+import { shortcuts, readKeyList, pressed, IN_BROWSER } from "../shared/keys.js";
 import { NAMES as COLOURS, readColour, readFolderColours } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
@@ -118,7 +118,8 @@ class App {
         btn("split-right", `Split right (${k("⌘D", "Ctrl+Shift+D")})`, () => this.cur?.split("h")),
         btn("split-down", `Split down (${k("⌘⇧D", "Ctrl+Shift+E")})`, () => this.cur?.split("v")),
         btn("globe", `Browser (${k("⌘⇧L", "Ctrl+Shift+L")})`, () => this.openBrowser()),
-        btn("diff", "Review changes", () => this.reviewChanges()),
+        btn("diff", `Review changes (${k("⌘⇧J", "Ctrl+Shift+J")})`, () => this.reviewChanges()),
+        btn("folder-tree", `Files (${k("⌘⇧E", "Ctrl+Shift+Alt+E")})`, () => this.openFiles()),
         btn("palette", `Themes (${k("⌘⇧K", "Ctrl+Shift+K")})`, () => this.picker.open()),
         btn("gear", `Settings (${k("⌘,", "Ctrl+Shift+,")})`, () => this.settingsPanel.open()),
         this.$bell));
@@ -213,10 +214,12 @@ class App {
   }
 
   registerPane(p) {
+    this.tell("pane-opened", p, { kind: p.kind || "terminal" });
     this.panesById.set(p.id, p);
   }
 
   forgetPane(p) {
+    this.tell("pane-closed", p);
     this.panesById.delete(p.id);
     this.notes = this.notes.filter((n) => n.pane !== p);
   }
@@ -649,10 +652,16 @@ class App {
   }
 
   // ------------------------------------------------------------ notifications
+  /** For `maeve events`. */
+  tell(event, p, more = {}) {
+    api.event({ event, workspace: p?.ws?.displayName(), pane: p?.id, ...more });
+  }
+
   /** missed: when it happened, if that was while Maeve was closed. */
   notify(pane, title, body, missed = 0) {
     const ws = pane.ws;
     ws.note = body;
+    this.tell("notification", pane, { title, body });
     const seeing = !missed && this.winFocused && this.cur === ws && pane.hasFocus();
     if (!seeing) {
       pane.unreadAt = missed || Date.now();
@@ -665,6 +674,7 @@ class App {
   }
 
   markRead(pane) {
+    if (pane.unreadAt) this.tell("read", pane);
     if (pane.unreadAt) {
       pane.unreadAt = 0;
       pane.el.classList.remove("unread");
@@ -733,6 +743,7 @@ class App {
             value: String(msg.value).slice(0, 40), icon: msg.icon, color: msg.color,
             priority: parseInt(msg.priority, 10) || 0, owner: msg.owner,
           };
+          this.tell("status", p, { key: String(msg.key), value: String(msg.value) });
         }
         break;
       case "clear-status":
@@ -782,6 +793,7 @@ class App {
       p.vendors = x.vendors || [];
       if (x.cwd) p.curCwd = x.cwd;
       if (x.ports) p.ports = x.ports;
+      if (x.codex !== undefined) p.codex = x.codex;
       if (git && id in git) p.git = git[id];
       // what the agent says it's doing, in its own word (Nucleating, Working, ...)
       p.activityWord = p.vendors.length ? p.activity() : null;
@@ -861,6 +873,32 @@ class App {
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
       "close-pane": () => p?.hangup(),
+      "close-workspace": () => ws?.close(),
+      "reopen-closed": () => this.reopen(),
+      "zoom-pane": () => p && ws.zoom(p),
+      "pane-to-tab": () => p && ws.movePane(p),
+      "resize-left": () => p && ws.resize(p, -1, 0),
+      "resize-right": () => p && ws.resize(p, 1, 0),
+      "resize-up": () => p && ws.resize(p, 0, -1),
+      "resize-down": () => p && ws.resize(p, 0, 1),
+      "even-panes": () => ws?.arrange("tiled"),
+      "pane-numbers": () => this.paneNumbers(),
+      "flash-pane": () => p?.flash?.(),
+      "broadcast": () => {
+        if (!ws) return;
+        ws.broadcast = !ws.broadcast;
+        ws.el.classList.toggle("broadcast", ws.broadcast);
+        this.refresh();
+      },
+      "open-files": () => this.openFiles(),
+      "find-in-files": () => this.openFiles({ find: true }),
+      "save-layout": () => this.saveLayout(),
+      "mark-all-read": () => this.allWs().forEach((w) => w.panes.forEach((x) => this.markRead(x))),
+      "browser-address": () => p?.kind === "browser" && p.$url.focus(),
+      "browser-back": () => p?.kind === "browser" && p.view.goBack(),
+      "browser-forward": () => p?.kind === "browser" && p.view.goForward(),
+      "browser-reload": () => p?.kind === "browser" && p.view.reload(),
+      "browser-devtools": () => p?.kind === "browser" && p.view.openDevTools(),
       "rename-workspace": () => ws && this.startRename({ ws }),
       "next-workspace": () => this.step(1),
       "prev-workspace": () => this.step(-1),
@@ -942,7 +980,9 @@ class App {
     this.passKeys = readKeyList(s["full-screen-keys"]).list || [];
     this.folderRules = readFolderColours(s["folder-colours"]).rules || [];
     document.documentElement.style.setProperty("--side-zoom", s["sidebar-text-size"] / 100);
-    this.keys = Object.values(shortcuts(this.env.platform === "darwin", s.shortcuts)).filter(Boolean);
+    const keys = shortcuts(this.env.platform === "darwin", s.shortcuts);
+    this.browserKeys = IN_BROWSER.map((c) => [c, keys[c]]);
+    this.keys = Object.entries(keys).filter(([c, key]) => key && !IN_BROWSER.includes(c)).map(([, key]) => key);
   }
 
   /** The sidebar is a row along the top or bottom. */
@@ -1126,6 +1166,108 @@ class App {
     if (ssh) this.newWorkspace({ ssh: ssh.trim() });
   }
 
+  // ---- files
+  /** The files pane, in the workspace's folder. */
+  openFiles({ ws = this.cur, find = false } = {}) {
+    if (!ws) return;
+    const root = ws.focused.cwd();
+    let p = ws.panes.find((x) => x.kind === "files");
+    if (p) this.focusPane(p);
+    else p = ws.split("h", { files: { dir: root } });
+    if (find) requestAnimationFrame(() => p.$find.focus());
+    return p;
+  }
+
+  openFile(file, line = 0, ws = this.cur) {
+    const p = ws.panes.find((x) => x.kind === "files");
+    if (p) {
+      this.focusPane(p);
+      p.show(file, line);
+      return p;
+    }
+    const cwd = ws.focused.cwd();
+    return ws.split("h", { files: { dir: file.startsWith(`${cwd}/`) ? cwd : file.replace(/\/[^/]*$/, "") || "/", file, line } });
+  }
+
+  // ---- closed panes and workspaces, to have back
+  remember(ws, p) {
+    if (this.quitting) return;
+    const leaf = p.serialize ? p.serialize() : { cwd: p.cwd(), ...(p.name ? { name: p.name } : {}), ...(p.claude ? { claude: p.claude } : {}), ...(p.codex ? { codex: p.codex } : {}) };
+    delete leaf.id;
+    (this.closed ||= []).push({ leaf, ws, looks: { name: ws.name, ssh: ws.ssh, group: ws.group, color: ws.color, about: ws.about } });
+    if (this.closed.length > 30) this.closed.shift();
+  }
+
+  /** The pane closed last, back where it was if its workspace is still there. Its program
+   * is gone, but an agent's conversation goes on. */
+  async reopen() {
+    const c = this.closed?.pop();
+    if (!c) return;
+    const { leaf, looks } = c;
+    // an agent's session: on a server the server resumes it
+    if (!looks.ssh && (leaf.claude || leaf.codex)) leaf.run = await api.resumeCommand(leaf);
+    if (this.allWs().includes(c.ws)) {
+      const t = c.ws._addTab(leaf);
+      this.registerPane(t.focused);
+      c.ws.showTab(t);
+      t.focused.attach();
+      this.select(c.ws);
+    } else {
+      const ws = this.addWs(new Workspace(this, { layout: leaf, name: looks.name, ssh: looks.ssh }), this.groups.includes(looks.group) ? looks.group : this.groups[0], {});
+      Object.assign(ws, { color: looks.color, about: looks.about });
+      this.select(ws);
+    }
+    this.saveSoon();
+  }
+
+  /** A number on each pane for a moment: typing it goes there. */
+  paneNumbers() {
+    const panes = panesIn(this.cur.root).slice(0, 9);
+    const signs = panes.map((p, i) => {
+      const s = el("div.pane-no", { text: String(i + 1) });
+      p.el.append(s);
+      return s;
+    });
+    const done = () => {
+      clearTimeout(timer);
+      signs.forEach((s) => s.remove());
+      window.removeEventListener("keydown", key, true);
+    };
+    const key = (e) => {
+      if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
+      done();
+      const p = panes[+e.key - 1];
+      if (!p && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      p?.focus();
+    };
+    const timer = setTimeout(done, 3000);
+    window.addEventListener("keydown", key, true);
+  }
+
+  // ---- saved layouts
+  async saveLayout(ws = this.cur) {
+    if (!ws) return;
+    const name = await ask({ title: "Save layout", text: "The tabs and splits of this workspace, with the agents and commands running in them now. Open it from the command palette, in any folder.", input: true, value: ws.name || "", ok: "Save" });
+    if (!name) return;
+    const r = await api.saveLayout(name.trim(), ws.serialize(true), ws.focused.cwd());
+    if (r.error) this.notify(ws.focused, "", `Couldn't save the layout: ${r.error}`);
+  }
+
+  async openLayout(name, { cwd = this.cur?.focused?.cwd() || this.env.home, ssh = null, select = true, confirmed = false } = {}) {
+    const r = await api.loadLayout(name, cwd);
+    if (r.error) throw new Error(r.error);
+    // a project's layout is someone else's commands
+    if (!confirmed && r.ok.from !== "yours" && r.ok.commands.length && !await ask({ title: `Open "${name}" from ${r.ok.from}?`, text: `It runs:\n${r.ok.commands.join("\n")}`, ok: "Open" })) return null;
+    const ws = this.addWs(new Workspace(this, { layout: r.ok.layout, name, ssh }), this.cur?.group || this.groups[0], { after: this.cur && !this.cur.parent ? this.cur : null });
+    if (select) this.select(ws);
+    else this.mountWs(ws);
+    this.refresh();
+    this.saveSoon();
+    return ws;
+  }
+
   /** A page beside the terminals: in the workspace's browser pane, or a new one. */
   openBrowser(url = null, ws = this.cur) {
     if (!ws) return;
@@ -1139,6 +1281,7 @@ class App {
 
   openFind(p) {
     if (p.kind === "review") return;
+    if (p.kind === "files") return p.$find.focus();
     p.el.querySelector(".find")?.remove();
     const input = el("input.find-input", { placeholder: "Find", spellcheck: "false" });
     const close = () => {
@@ -1533,6 +1676,7 @@ const ICONS = {
   folder: "M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10.9a1 1 0 0 1-1-1zM8 7.5v4M6 9.5h4",
   "split-right": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 3v10",
   "split-down": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM1.5 8h13",
+  "folder-tree": "M2.5 2.5h4v3h-4zM9.5 6.5h4v3h-4zM9.5 11h4v3h-4zM4.5 5.5v7h5M4.5 8h5",
   diff: "M8 2.5v6M5 5.5h6M5 12.5h6",
   globe: "M8 2.2a5.8 5.8 0 1 0 0 11.6a5.8 5.8 0 1 0 0-11.6zM2.4 8h11.2M8 2.2c4 3.6 4 8 0 11.6c-4-3.6-4-8 0-11.6",
   palette: "M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.4-.7 1.1-1.4-.3-.9.3-1.8 1.3-1.8h1.5a1.9 1.9 0 0 0 1.9-1.9C13.8 4.9 11.3 2.2 8 2.2zM5 8h.01M6.3 5.2h.01M9.4 4.8h.01",

@@ -29,6 +29,9 @@ function save(file, data) {
   fs.renameSync(tmp, file);
 }
 
+/** Back to a Codex conversation, if its id is one. */
+const codexCommand = (id) => (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id || "") ? `codex resume ${id}` : null);
+
 /** Adds `run` to every pane leaf: what to start in it to get its agent back. */
 function withRestoreCommands(data, opts) {
   const walk = (node) => {
@@ -40,7 +43,7 @@ function withRestoreCommands(data, opts) {
       return;
     }
     const id = typeof node.id === "string" && /^[0-9a-f]{12}$/.test(node.id) ? node.id : null;
-    const run = restoreCommand(id, node.claude || null, opts);
+    const run = restoreCommand(id, node.claude || null, opts) || codexCommand(node.codex);
     if (run) node.run = run;
   };
   const each = (list) => {
@@ -77,4 +80,4 @@ function withRecovered(data, lost) {
   return out;
 }
 
-module.exports = { load, save, legacyPath, withRestoreCommands, unclaimed, withRecovered };
+module.exports = { codexCommand, load, save, legacyPath, withRestoreCommands, unclaimed, withRecovered };

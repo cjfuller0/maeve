@@ -1,6 +1,7 @@
 // Browser panes, from the main process: what their pages may do, and driving them for the
 // `maeve browser` command over the DevTools protocol.
 "use strict";
+const { pressed } = require("../shared/keys");
 const { session, webContents } = require("electron");
 const fs = require("fs");
 
@@ -33,7 +34,7 @@ async function through(host, port) {
 }
 
 /** Rules for every <webview>: no privileges, whatever the tag says. */
-function guard(win) {
+function guard(win, own = () => ({})) {
   prepare(PARTITION);
   win.webContents.on("will-attach-webview", (e, prefs, params) => {
     delete prefs.preload;
@@ -47,6 +48,14 @@ function guard(win) {
       if (features && isWeb(url)) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
       if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
       return { action: "deny" };
+    });
+    wc.on("before-input-event", (e, input) => {
+      if (input.type !== "keyDown") return;
+      const k = { key: input.key, code: input.code, ctrlKey: input.control, altKey: input.alt, shiftKey: input.shift, metaKey: input.meta };
+      const cmd = Object.keys(own()).find((c) => pressed(k, own()[c]));
+      if (!cmd) return;
+      e.preventDefault();
+      win.webContents.send("command", cmd);
     });
     watch(wc);
   });

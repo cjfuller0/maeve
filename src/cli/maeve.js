@@ -31,6 +31,9 @@ const USAGE = `usage:
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
   maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin]
+  maeve open FILE[:LINE]                in the files pane, beside this terminal
+  maeve layout save NAME | open NAME [--cwd DIR] | list
+  maeve events                          what happens, as JSON lines (notifications, status, panes)
   maeve layout tiled|main-vertical|...  arrange this tab's panes
   maeve zoom [PANE] | swap PANE PANE | resize [PANE] left|right|up|down [PERCENT]
   maeve move PANE [--beside PANE] [--down]
@@ -570,7 +573,32 @@ async function main(argv) {
       await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, pinned: opts.pin ? true : opts.unpin ? false : undefined });
       return;
     }
+    case "open": {
+      // maeve open FILE[:LINE]: in the files pane beside this terminal
+      needSurface();
+      const m = (rest[0] || "").match(/^(.+?)(?::(\d+))?(?::\d+)?$/);
+      if (!m) throw new Error("usage: maeve open FILE[:LINE]");
+      const file = path.resolve(m[1]);
+      await ask({ cmd, pane: surface, file, line: +m[2] || 0, dir: fs.existsSync(file) && fs.statSync(file).isDirectory() });
+      return;
+    }
+    case "events": {
+      // one JSON object a line, until Maeve quits
+      const c = net.createConnection({ path: defaultSocket(), allowHalfOpen: true });
+      c.on("connect", () => c.end('{"cmd":"events"}\n'));
+      c.pipe(process.stdout);
+      process.stdout.on("error", () => process.exit(0)); // head, say, has had enough
+      return new Promise((resolve, reject) => { c.on("error", reject); c.on("close", resolve); });
+    }
     case "layout": {
+      if (["save", "open", "list"].includes(rest[0])) {
+        const op = rest.shift();
+        const { opts, run } = beforeCommand(op === "list" ? rest : [...rest.slice(1)], ["cwd"], ["background"]);
+        if (run || (op !== "list" && !rest[0])) throw new Error("usage: maeve layout save NAME | open NAME [--cwd DIR] [--background] | list");
+        if (op === "save") needSurface();
+        const r = await ask({ cmd: "layouts", op, name: rest[0], pane: surface, cwd: path.resolve(opts.cwd || process.cwd()), background: opts.background });
+        return console.log(op === "list" ? r.map((l) => `${l.name.padEnd(24)} ${l.from}`).join("\n") || "No saved layouts" : op === "save" ? r.file : r.pane || "");
+      }
       needSurface();
       if (!rest[0]) throw new Error("usage: maeve layout tiled | even-horizontal | even-vertical | main-horizontal | main-vertical");
       await ask({ cmd, pane: surface, how: rest[0] });

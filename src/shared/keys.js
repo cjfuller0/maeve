@@ -17,6 +17,27 @@ const COMMANDS = {
   "split-down": ["Split Down", "Cmd+Shift+D", "Ctrl+Shift+E"],
   "open-browser": ["Open Browser", "Cmd+Shift+L", "Ctrl+Shift+L"],
   "review-changes": ["Review Changes", "Cmd+Shift+J", "Ctrl+Shift+J"],
+  "open-files": ["Files", "Cmd+Shift+E", "Ctrl+Shift+Alt+E"],
+  "find-in-files": ["Find in Files…", "Cmd+Shift+F", "Ctrl+Shift+Alt+F"],
+  "close-workspace": ["Close Workspace", "Cmd+Shift+W", "Ctrl+Shift+Alt+W"],
+  "reopen-closed": ["Reopen Closed Pane or Workspace", "Cmd+Shift+Alt+T", "Ctrl+Shift+Alt+T"],
+  "zoom-pane": ["Zoom Pane", "Cmd+Shift+Enter", "Ctrl+Shift+Enter"],
+  "pane-to-tab": ["Move Pane to a New Tab", null, null],
+  "resize-left": ["Resize Pane Left", "Cmd+Shift+Alt+Left", "Ctrl+Shift+Left"],
+  "resize-right": ["Resize Pane Right", "Cmd+Shift+Alt+Right", "Ctrl+Shift+Right"],
+  "resize-up": ["Resize Pane Up", "Cmd+Shift+Alt+Up", "Ctrl+Shift+Up"],
+  "resize-down": ["Resize Pane Down", "Cmd+Shift+Alt+Down", "Ctrl+Shift+Down"],
+  "even-panes": ["Tile Panes Evenly", null, null],
+  "pane-numbers": ["Go to Pane by Number", "Cmd+Shift+;", "Ctrl+Shift+;"],
+  "flash-pane": ["Flash the Focused Pane", null, null],
+  "broadcast": ["Type in Every Pane of the Tab", null, null],
+  "save-layout": ["Save Layout…", null, null],
+  "mark-all-read": ["Mark All as Read", null, null],
+  "browser-address": ["Browser: Address", "Cmd+L", "Ctrl+L"],
+  "browser-back": ["Browser: Back", "Cmd+[", "Alt+Left"],
+  "browser-forward": ["Browser: Forward", "Cmd+]", "Alt+Right"],
+  "browser-reload": ["Browser: Reload", "Cmd+R", "Ctrl+R"],
+  "browser-devtools": ["Browser: Developer Tools", "Cmd+Alt+I", "F12"],
   "close-pane": ["Close Pane", "Cmd+W", "Ctrl+Shift+W"],
   "rename-workspace": ["Rename Workspace…", "Cmd+Shift+R", "Ctrl+Shift+R"],
   "next-workspace": ["Next Workspace", "Cmd+Shift+]", "Ctrl+Shift+]"],
@@ -116,4 +137,7 @@ function pressed(e, shortcut) {
   return /^[A-Z]$/.test(key) ? e.code === `Key${key}` : /^\d$/.test(key) ? e.code === `Digit${key}` : false;
 }
 
-module.exports = { COMMANDS, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };
+/** Only while a browser pane has the focus: a terminal needs those keys itself. */
+const IN_BROWSER = Object.keys(COMMANDS).filter((c) => c.startsWith("browser-"));
+
+module.exports = { COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };

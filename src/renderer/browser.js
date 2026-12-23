@@ -1,6 +1,7 @@
 // A browser pane: a page beside the terminals. It stands in the split tree like a Pane.
 // The page itself is not inside the pane's element but over it, in the workspace: moving a
 // <webview> in the document would reload it, and splits move their panes about.
+import { pressed } from "../shared/keys.js";
 import { el, newId } from "./util.js";
 
 const api = window.maeve;
@@ -46,6 +47,13 @@ export class BrowserPane {
         btn("✕", "Close", () => this.hangup())),
       this.$slot);
     this.el.pane = this;
+    this.el.addEventListener("keydown", (e) => {
+      const cmd = app.browserKeys.find(([, k]) => pressed(e, k))?.[0];
+      if (!cmd) return;
+      e.preventDefault();
+      e.stopPropagation();
+      app.command(cmd);
+    }, true);
     this.view = document.createElement("webview");
     this.view.className = "br-view";
     this.view.setAttribute("allowpopups", "");

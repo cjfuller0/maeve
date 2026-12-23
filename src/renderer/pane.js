@@ -6,12 +6,16 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { el, newId } from "./util.js";
+import { panesIn } from "./workspace.js";
 import { acceptDrops, pasteImage } from "./drop.js";
 import { pressed } from "../shared/keys.js";
 import { agentActivity } from "../shared/activity.js";
 import { readQuestion } from "../shared/question.js";
 
 const api = window.maeve;
+
+/** A path with a folder or an extension in it, and maybe a line: a/b.js:12, ./x, ~/y.md */
+const FILE = /(?<![\w/:.@-])((?:~\/|\.{0,2}\/)?(?:[\w@.+-]+\/)*[\w@+-][\w@.+-]*\.[A-Za-z]\w{0,9})(?::(\d+))?(?![\w/])/g;
 
 export class Pane {
   constructor(ws, { id, cwd, run, claude, status, name }, app) {
@@ -61,12 +65,17 @@ export class Pane {
       if ((app.settings["open-links-in"] === "maeve") !== e.shiftKey) app.openBrowser(url, this.ws);
       else api.openExternal(url);
     }));
+    this.linkFiles();
     const uni = new Unicode11Addon();
     this.term.loadAddon(uni);
     this.term.unicode.activeVersion = "11";
 
     // old output played back can hold questions to the terminal, answered long ago
-    this.term.onData((d) => this.replaying || api.write(this.id, d));
+    this.term.onData((d) => {
+      if (this.replaying) return;
+      if (!this.ws.broadcast) return api.write(this.id, d);
+      for (const p of panesIn(this.ws.root)) if (p.term) api.write(p.id, d);
+    });
     this.term.onBinary((d) => api.write(this.id, d));
     this.term.onBell(() => app.settings["notify-on-bell"] && app.notify(this, "", "Bell"));
     // copy on select, once the selection settles (not for matches the find bar selects)
@@ -172,6 +181,38 @@ export class Pane {
     this.term.resize(cols, rows);
     this.$away = el("div.away-note", { text: `Also open elsewhere, at ${cols}×${rows}` });
     this.el.append(this.$away);
+  }
+
+  /** Draw the eye to it. */
+  flash() {
+    this.el.classList.remove("flash");
+    void this.el.offsetWidth; // so that it starts again
+    this.el.classList.add("flash");
+  }
+
+  /** Files that the text names, as links to the files pane: "src/a.js:12". */
+  linkFiles() {
+    this.term.registerLinkProvider({
+      provideLinks: async (y, done) => {
+        const line = this.term.buffer.active.getLine(y - 1);
+        const text = line?.translateToString(true) || "";
+        const links = [];
+        for (const m of text.matchAll(FILE)) {
+          if (links.length >= 8) break;
+          const r = await api.files("locate", this.cwd(), m[1], this.ws.ssh);
+          if (!r.ok) continue;
+          // a column isn't an index into the text when there are wide characters before it
+          const wide = [...text.slice(0, m.index)].filter((c) => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/u.test(c)).length;
+          const x = m.index + wide + 1;
+          links.push({
+            text: m[0], range: { start: { x, y }, end: { x: x + m[0].length - 1, y } },
+            activate: (e) => (this.app.env.platform === "darwin" ? e.metaKey : e.ctrlKey) && this.app.openFile(r.ok, +m[2] || 0, this.ws),
+            hover: () => (this.host.title = `${this.app.env.platform === "darwin" ? "Cmd" : "Ctrl"}+click to open the file here`), leave: () => (this.host.title = ""),
+          });
+        }
+        done(links.length ? links : undefined);
+      },
+    });
   }
 
   /** Whether a full-screen program (vim, less, htop) is in it. */

@@ -120,7 +120,7 @@ start() {
   else (cd "$HOME" && nohup "$APP_BIN" $SANDBOX ${1:+"--cwd=$1"} >/dev/null 2>&1 &); fi
 }
 case "${1:-}" in
-  notify|new|split|list|send|key|read|wait|tab|attach|teams|tmux|workspace|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|theme|themes|config|settings|claude-hook|claude-statusline)
+  notify|new|split|list|send|key|read|wait|tab|open|events|attach|teams|tmux|workspace|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|theme|themes|config|settings|claude-hook|claude-statusline)
     cli "$@"; exit $? ;;
   help|-h|--help)
     sed -n '3,7p' "$0" | sed 's/^#//'; echo; cli help; exit 0 ;;

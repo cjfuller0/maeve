@@ -24,10 +24,12 @@ const { SystemMonitor, localModels } = require("./system");
 const browser = require("./browser");
 const review = require("./review");
 const handoff = require("./handoff");
+const files = require("./files");
+const layouts = require("./layouts");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
-const { readKeyList, pressed } = require("../shared/keys");
+const { readKeyList, pressed, shortcuts, IN_BROWSER } = require("../shared/keys");
 const { themesIn } = require("../shared/ghostty");
 
 const IS_MAC = process.platform === "darwin";
@@ -156,6 +158,11 @@ function listenOn(sock) {
     });
     c.on("end", async () => {
       const msgs = jsonLines(buf);
+      if (msgs[0]?.cmd === "events") {
+        listeners.add(c);
+        c.on("close", () => listeners.delete(c));
+        return;
+      }
       if (msgs.length === 1 && msgs[0]?.reply) {
         const result = await request(msgs[0], c);
         if (!c.destroyed) c.write(JSON.stringify(result));
@@ -184,6 +191,14 @@ function raise() {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+
+/** `maeve events`: connections that hear what happens, as JSON lines. */
+const listeners = new Set();
+function tellListeners(ev) {
+  if (!listeners.size) return;
+  const line = `${JSON.stringify({ time: new Date().toISOString(), ...ev })}\n`;
+  for (const c of listeners) c.write(line);
 }
 
 /** Pass on a message that wants an answer (see src/renderer/control.js). */
@@ -268,7 +283,10 @@ function createWindow(saved) {
       webviewTag: true, // browser panes; see src/main/browser.js for what they may do
     },
   });
-  browser.guard(win);
+  browser.guard(win, () => {
+    const keys = shortcuts(IS_MAC, settings.values.shortcuts);
+    return Object.fromEntries(IN_BROWSER.map((c) => [c, keys[c]]));
+  });
   if (b?.maximized) win.maximize();
   win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   win.once("ready-to-show", () => win.show());
@@ -461,6 +479,7 @@ async function tick() {
     const inherited = new Set(own.flatMap((pid) => ports.get(pid) || []));
     gitByPane = {};
     for (const [id] of shells) {
+      panes[id].codex = panes[id].vendors.includes("codex") ? procinfo.codexSession(mine[id], table) : null;
       panes[id].ports = procinfo.servers(mine[id], table, (d) => ports.get(d), inherited);
       if (panes[id].cwd) {
         const gi = gitInfo(panes[id].cwd);
@@ -648,6 +667,7 @@ function wireIpc() {
     openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
+  ipcMain.on("event", (_e, ev) => tellListeners(ev));
   ipcMain.on("pane:alt", (_e, on) => (fullScreenProgram = !!on));
   ipcMain.on("pty:write", (_e, id, data) => (remotes.has(id) ? remotes : ptys).write(id, data));
   ipcMain.on("pty:resize", (_e, id, cols, rows) => (remotes.has(id) ? remotes : ptys).resize(id, cols, rows));
@@ -744,6 +764,23 @@ function wireIpc() {
   ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null)));
   ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
   ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
+  const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, write: files.write, find: files.find, locate: files.locate };
+  ipcMain.handle("files", outcome((op, ...args) => {
+    if (!Object.hasOwn(FILE_OPS, op)) throw new Error("no such thing");
+    const host = args.pop();
+    return FILE_OPS[op](...args, host ? remotes.host(host) : null);
+  }));
+  const LAYOUTS = path.join(path.dirname(SETTINGS_FILE), "layouts");
+  ipcMain.handle("agent:resume", (_e, leaf) => (leaf.claude ? claude.restoreCommand(null, leaf.claude) : session.codexCommand(leaf.codex)));
+  ipcMain.handle("layouts:list", (_e, dir) => layouts.list(LAYOUTS, dir));
+  ipcMain.handle("layouts:save", outcome((name, layout, base) => layouts.save(LAYOUTS, name, layout, base)));
+  ipcMain.handle("layouts:load", outcome((name, base) => layouts.load(LAYOUTS, name, base)));
+  ipcMain.handle("tmux:sessions", async (_e, host) => {
+    const argv = ["list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_attached}"];
+    const out = host ? await remotes.host(host).exec(["tmux", ...argv]).then((r) => (r.code ? "" : r.out), () => "")
+      : await new Promise((resolve) => execFile("tmux", argv, { timeout: 3000, env: { ...process.env, TMUX: "" } }, (e, o) => resolve(e ? "" : o)));
+    return out.split("\n").filter(Boolean).map((l) => l.split("\t")).map(([name, windows, attached]) => ({ name, windows: +windows, attached: +attached }));
+  });
   ipcMain.handle("commands:custom", (_e, dir) => review.customCommands(path.join(path.dirname(SETTINGS_FILE), "commands"), dir));
   ipcMain.on("command:run", (_e, cmd) => runCommand(cmd));
   ipcMain.on("theme:bg", (_e, color) => {

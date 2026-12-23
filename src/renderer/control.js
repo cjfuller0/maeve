@@ -188,6 +188,23 @@ const COMMANDS = {
     return {};
   },
 
+  open(app, m) {
+    const { ws } = findPane(app, m.pane);
+    return { pane: m.dir ? app.openFiles({ ws }).id : app.openFile(m.file, m.line, ws).id };
+  },
+
+  async layouts(app, m) {
+    if (m.op === "list") return window.maeve.layouts(m.cwd);
+    if (m.op === "save") {
+      const { ws } = findPane(app, m.pane);
+      const r = await window.maeve.saveLayout(m.name, ws.serialize(true), ws.focused.cwd());
+      if (r.error) throw new Error(r.error);
+      return { file: r.ok };
+    }
+    const ws = await app.openLayout(m.name, { cwd: m.cwd, select: !m.background });
+    return { pane: ws?.panes[0].id || null };
+  },
+
   layout(app, m) {
     const { ws } = findPane(app, m.pane);
     ws.arrange(m.how, m.ratio);
