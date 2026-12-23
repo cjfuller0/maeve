@@ -6,20 +6,24 @@ const path = require("path");
 
 const okName = (n) => typeof n === "string" && /^[^/\\.\x00-\x1f][^/\\\x00-\x1f]{0,79}$/.test(n);
 
-function each(node, fn) {
+/** Every leaf, seen as the renderer will: tabs count only at the top, and if there are any. */
+function each(node, fn, top = true) {
   if (!node || typeof node !== "object") return;
-  if (Array.isArray(node.tabs)) return node.tabs.forEach((t) => each(t.layout, fn));
+  if (top && Array.isArray(node.tabs) && node.tabs.length) return node.tabs.forEach((t) => each(t?.layout, fn, false));
   if (node.split) {
-    each(node.a, fn);
-    each(node.b, fn);
+    each(node.a, fn, false);
+    each(node.b, fn, false);
   } else fn(node);
 }
+
+const OWN = ["id", "status", "claude", "codex", "asleep"]; // of one terminal, not of a layout
+const RUNS = ["run", "resume"]; // what it starts: now, and when it is back after a restart
 
 /** Folders inside base become relative to it, so that the layout works for another one. */
 function portable(layout, base) {
   const copy = JSON.parse(JSON.stringify(layout));
   each(copy, (leaf) => {
-    for (const k of ["id", "status", "claude", "codex"]) delete leaf[k];
+    for (const k of OWN) delete leaf[k];
     for (const k of ["cwd", "files", "review", "file"]) {
       if (typeof leaf[k] !== "string") continue;
       const rel = path.posix.relative(base, leaf[k]);
@@ -32,7 +36,8 @@ function portable(layout, base) {
 function placed(layout, base) {
   const copy = JSON.parse(JSON.stringify(layout));
   each(copy, (leaf) => {
-    delete leaf.id;
+    for (const k of OWN) delete leaf[k];
+    for (const k of RUNS) if (typeof leaf[k] !== "string") delete leaf[k];
     if (!leaf.cwd && !leaf.browser && !leaf.files && !leaf.review && !leaf.notes) leaf.cwd = ".";
     for (const k of ["cwd", "files", "review", "file"]) if (typeof leaf[k] === "string" && !/^[/~]/.test(leaf[k])) leaf[k] = path.posix.join(base, leaf[k]);
   });
@@ -87,8 +92,8 @@ function load(own, name, base, dir = base) {
   }
   const layout = placed(data, base);
   const commands = [];
-  each(layout, (l) => typeof l.run === "string" && commands.push(l.run));
-  return { layout, commands, from: hit.from };
+  each(layout, (l) => commands.push(...RUNS.map((k) => l[k]).filter(Boolean)));
+  return { layout, commands: [...new Set(commands)], from: hit.from };
 }
 
 module.exports = { list, save, load, portable, placed };

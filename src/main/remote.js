@@ -16,6 +16,7 @@ const SHIM = path.join(__dirname, "..", "remote", "maeve.py");
 const { validSid } = require("../shared/claude-session");
 const { wrapperScript, hookSettings } = require("./claude");
 const { coreLoads, parseNvidia } = require("./system");
+const LONGEST = 64 << 20; // a line from a server: 8 MB of a program's output, all of it escaped
 const BOOT = "exec python3 -u -c 'import sys; r = sys.stdin.buffer; exec(compile(r.read(int(r.readline())), \"maeve\", \"exec\"))'";
 const RETRY = [1, 2, 4, 8, 15, 30]; // seconds
 const PIECE = 192 << 10;
@@ -32,6 +33,9 @@ const freePort = () => new Promise((resolve, reject) => {
   });
 });
 
+/** What brings a terminal's conversation back in a new shell. */
+const resume = (x) => (x.claude ? `claude --resume ${x.claude}` : undefined);
+
 /** One host. Emits what Ptys does, and: state({state, error, retryAt}), info({ps, panes}). */
 class Host extends EventEmitter {
   constructor(name, { ssh = "ssh", env = {}, dir = os.tmpdir() } = {}) {
@@ -45,6 +49,7 @@ class Host extends EventEmitter {
     this.execs = new Map();
     this.nputs = 0;
     this.tries = 0;
+    this.busy = 0; // work that needs the connection without a terminal
     this.state = { state: "off" };
     this.proxy = null; // port of the SOCKS proxy, while connected
   }
@@ -74,15 +79,26 @@ class Host extends EventEmitter {
       ...(port ? ["-D", `127.0.0.1:${port}`] : []), "--", this.name, BOOT,
     ], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...this.env } });
     this.child = child;
-    let buf = "";
+    let parts = []; // of a line that hasn't ended yet
+    let size = 0;
     let err = "";
     let bridged = false;
     child.stdin.on("error", () => {}); // it closed: "close" says so
     child.stderr.on("data", (d) => (err = (err + d).slice(-4000)));
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d) => {
-      const lines = (buf + d).split("\n");
-      buf = lines.pop();
+      size += d.length;
+      if (!d.includes("\n")) {
+        parts.push(d);
+        if (size <= LONGEST) return;
+        parts = [];
+        size = 0;
+        err = "It sent more than Maeve can take";
+        return void child.kill();
+      }
+      const lines = (parts.join("") + d).split("\n");
+      parts = [lines.pop()];
+      size = parts[0].length;
       for (const line of lines) {
         let m;
         try {
@@ -141,6 +157,7 @@ class Host extends EventEmitter {
       if (p) p.known = true;
       this.emit("started", m.id, { pid: m.pid, resumed: !!m.resumed });
     } else if (m.ev === "exit") {
+      this.tell({ op: "gone", id: m.id }); // it needn't be remembered there
       if (this.panes.delete(m.id)) this.emit("exit", m.id);
     } else if (m.ev === "info") this.emit("info", m);
     else if (m.ev === "said") {
@@ -172,12 +189,13 @@ class Host extends EventEmitter {
       for (const [id, x] of [...this.panes]) {
         if (there.has(id)) this.tell({ op: "attach", id, cols: x.cols, rows: x.rows, from: x.at });
         else if (ended.has(id) && x.known) {
+          this.tell({ op: "gone", id });
           this.panes.delete(id);
           this.emit("exit", id);
         } else {
           if (x.known) this.emit("data", id, "\r\n\x1b[2m[the server restarted; this is a new shell]\x1b[0m\r\n");
           x.at = undefined;
-          this.tell({ op: "spawn", ...x.spec, cols: x.cols, rows: x.rows, run: x.claude ? `claude --resume ${x.claude}` : x.known ? undefined : x.spec.run });
+          this.tell({ op: "spawn", ...x.spec, cols: x.cols, rows: x.rows, run: resume(x) || (x.known ? undefined : x.spec.run) });
         }
       }
     }
@@ -214,7 +232,7 @@ class Host extends EventEmitter {
   open(spec) {
     const { id, cols, rows } = spec;
     this.panes.set(id, { spec, cols: cols || 80, rows: rows || 24, at: undefined, known: false, claude: validSid(spec.claude) ? spec.claude : null });
-    if (this.up) this.tell({ op: "spawn", ...spec });
+    if (this.up) this.tell({ op: "spawn", ...spec, run: resume(this.panes.get(id)) || spec.run });
     else this.connect();
   }
 
@@ -322,10 +340,23 @@ class Remotes extends EventEmitter {
     });
   }
 
+  /** Do something with the host, connected; it stays so until that is done. */
+  async using(name, work) {
+    const h = this.host(name);
+    h.busy++;
+    try {
+      return await work(await this.ready(name));
+    } finally {
+      h.busy--;
+      if (h.up && !h.panes.size) this.leave(h);
+    }
+  }
+
   /** Nothing of ours is open there any more: hang up, in a moment. */
   leave(h) {
     setTimeout(() => {
-      if (h.panes.size || h.closing.size || h.execs.size || this.hosts.get(h.name) !== h) return;
+      if (h.panes.size || h.closing.size || h.busy || this.hosts.get(h.name) !== h) return;
+      if (h.execs.size) return this.leave(h);
       h.close();
       this.hosts.delete(h.name);
     }, 30_000);

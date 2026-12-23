@@ -461,7 +461,7 @@ function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
 }
 
 function wirePtys() {
-  ptys.on("data", (id, data) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data); });
+  ptys.on("data", (id, data, replay) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data, replay); });
   ptys.on("started", (id, info) => sendTo(id, "pty:started", id, info));
   ptys.on("failed", (id, message) => sendTo(id, "pty:data", id, `\r\nmaeve: ${message}\r\n`));
   ptys.on("exit", (id) => !quitting && sendTo(id, "pty:exit", id));
@@ -999,8 +999,8 @@ function wireIpc() {
   }));
   ipcMain.handle("git:remove-worktree", outcome((dir, host) => review.removeWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("git:is-worktree", outcome((dir, host) => review.isWorktree(String(dir), host ? remotes.host(host) : null)));
-  ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
-  ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
+  ipcMain.handle("work:send", outcome(async (dir, host) => remotes.using(host, (h) => handoff.send(String(dir), h))));
+  ipcMain.handle("work:fetch", outcome(async (dir, host) => remotes.using(host, (h) => handoff.fetch(String(dir), h))));
   const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, media: files.media, write: files.write, find: files.find, locate: files.locate };
   ipcMain.handle("files", outcome((op, ...args) => {
     if (!Object.hasOwn(FILE_OPS, op)) throw new Error("no such thing");

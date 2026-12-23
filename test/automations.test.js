@@ -44,6 +44,23 @@ test("a saved layout fits another folder", () => {
   assert.deepEqual(layouts.placed(saved, "/q").b, { cwd: "/etc", run: "top" });
 });
 
+test("a layout says all that it starts, now or later, wherever that hides", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-layout-"));
+  const dir = path.join(base, ".maeve", "layouts");
+  fs.mkdirSync(dir, { recursive: true });
+  const load = (l) => {
+    fs.writeFileSync(path.join(dir, "x.json"), JSON.stringify(l));
+    return layouts.load(path.join(base, "none"), "x", base);
+  };
+  assert.deepEqual(load({ cwd: ".", run: "a", resume: "b" }).commands, ["a", "b"]);
+  assert.deepEqual(load({ tabs: [], run: "a" }).commands, ["a"]);
+  assert.deepEqual(load({ split: "h", a: { tabs: [{ layout: {} }], run: "a" }, b: { run: "b" } }).commands, ["a", "b"]);
+  assert.deepEqual(load({ tabs: [{ layout: { run: "a" } }, { layout: { split: "v", a: {}, b: { resume: "b" } } }] }).commands, ["a", "b"]);
+  const r = load({ run: ["a"], resume: 1, claude: "s", codex: "s", asleep: "s", status: {} });
+  assert.deepEqual([r.commands, r.layout], [[], { cwd: base }]);
+  fs.rmSync(base, { recursive: true });
+});
+
 test("committing from the review, and removing a worktree that has nothing unsaved", async () => {
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "maeve-git-")));
   const dir = path.join(top, "repo");

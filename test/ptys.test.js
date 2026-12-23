@@ -42,7 +42,7 @@ async function client(dir, opts = {}) {
   const c = new Ptys({ dir, ...opts });
   c.out = {};
   c.ended = [];
-  c.on("data", (id, d) => (c.out[id] = (c.out[id] || "") + d));
+  c.on("data", (id, d, replay) => (c.out[id] = (replay ? "<replay>" : c.out[id] || "") + d));
   c.on("exit", (id) => c.ended.push(id));
   c.on("started", (id, s) => (c.last = { id, ...s }));
   c.on("failed", (id, m) => (c.failure = m));
@@ -70,6 +70,7 @@ test("terminals outlive the app, with their screen, and end when told to", async
   b.sh("aaa", { cols: 100, rows: 30, run: "echo not-again" });
   await until(() => b.out.aaa, "the screen");
   assert.equal(b.last.resumed, true);
+  assert.match(b.out.aaa, /^<replay>/, "in place of what is shown, not after it");
   assert.match(b.out.aaa, /\x1b\[31mred-line/);
   assert.match(b.out.aaa, /\x1b\[\?2004h/, "modes come back too");
   assert.deepEqual(b.adopted(), []);
@@ -79,6 +80,10 @@ test("terminals outlive the app, with their screen, and end when told to", async
 
   b.sh("bbb");
   await until(() => b.pids().length === 2, "a second one");
+  b.write("bbb", "echo mask:$(umask)\n");
+  await until(() => /mask:\d/.test(b.out.bbb), "umask");
+  assert.equal(parseInt(b.out.bbb.match(/mask:(\d+)/)[1], 8), process.umask(), "the user's own");
+  assert.equal(fs.statSync(path.join(dir, fs.readdirSync(dir)[0])).mode & 0o077, 0, "but the socket is private");
   assert.equal(b.keepers.size, 1);
   b.hangup("aaa");
   await until(() => b.ended.includes("aaa"), "hangup");
@@ -116,7 +121,7 @@ test("after an update new terminals get a new keeper, and the old one stays whil
     a.leave();
     fs.rmSync(script);
     fs.copyFileSync(real, script);
-    fs.utimesSync(script, 1, 1);
+    fs.appendFileSync(script, "// newer\n");
     const b = await client(dir, { script });
     b.sh("old");
     b.sh("new");
@@ -148,4 +153,20 @@ test("a dead keeper's socket is cleared, and a program that can't start says why
   c.open({ id: "x", cols: 80, rows: 24 });
   await until(() => why, "failure");
   assert.match(why, /didn't start.*(ENOENT|exited with 12[67])/);
+});
+
+test("maeve attach ends when there is nothing to attach to", async () => {
+  const base = tempDir();
+  const dir = path.join(base, "terminals");
+  const a = await client(dir);
+  a.sh("aaa");
+  await until(() => a.pids().length, "start");
+  const r = await new Promise((resolve) => {
+    require("child_process").execFile(process.execPath, [path.join(__dirname, "..", "src", "cli", "maeve.js"), "attach", "zzz"],
+      { env: { PATH: process.env.PATH, HOME: base, MAEVE_SOCKET: path.join(base, "none.sock") }, timeout: 8000 }, (e, out, err) => resolve({ killed: e?.killed, err }));
+  });
+  a.stopAll();
+  await until(() => !fs.readdirSync(dir).length, "gone");
+  assert.match(r.err, /no terminal "zzz"/);
+  assert.equal(r.killed, false);
 });

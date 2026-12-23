@@ -2,7 +2,7 @@
 // updating or crashing Maeve doesn't stop what runs in them. It keeps each terminal's
 // screen in a headless xterm, and hands it over when Maeve comes back.
 //
-// Started by src/main/ptys.js as `ptyd.js DIR`; listens on DIR/<pid>.sock. Messages are
+// Started by src/main/ptys.js as `ptyd.js DIR VERSION`; listens on DIR/<pid>.sock. Messages are
 // JSON lines. From Maeve: {op, id, ...}; to Maeve: {ev, id, ...}. It leaves when it has no
 // terminals and nobody is connected.
 "use strict";
@@ -27,20 +27,10 @@ const PROTOCOL = 1;
 const SCROLLBACK = 5000; // kept per terminal for handing over
 const IDLE_MS = 3000;
 
-const dir = process.argv[2];
+const [dir, version] = process.argv.slice(2);
 const sock = path.join(dir, `${process.pid}.sock`);
 const panes = new Map(); // id -> {id, proc, term, ser, cwd, attached, held, title}
 const clients = new Set();
-
-const identity = () => {
-  try {
-    const s = fs.statSync(__filename);
-    return `${s.ino}:${s.mtimeMs}:${s.size}`;
-  } catch {
-    return null;
-  }
-};
-const born = identity();
 
 /** A guest (`maeve attach`) only hears about the terminal it is on. */
 function tell(msg, only) {
@@ -114,8 +104,9 @@ function attach({ id, cols, rows, guest }, client) {
     fit(p, cols, rows, client);
     const title = p.title ? `\x1b]2;${p.title.replace(/[\x00-\x1f\x7f]/g, "")}\x07` : "";
     tell({ ev: "started", id, pid: p.proc.pid, resumed: true }, client);
-    tell({ ev: "data", id, data: p.ser.serialize({ scrollback: SCROLLBACK }) + title + p.held.join("") }, client);
-    if (p.held.length) for (const c of clients) if (c !== client && (!c.guest || c.guest === id)) tell({ ev: "data", id, data: p.held.join("") }, c);
+    // replay: in place of what is shown there now
+    tell({ ev: "data", id, data: p.ser.serialize({ scrollback: SCROLLBACK }) + title, replay: true }, client);
+    if (p.held.length) for (const c of clients) if (!c.guest || c.guest === id) tell({ ev: "data", id, data: p.held.join("") }, c);
     p.held = null;
     p.attached = true;
   });
@@ -155,7 +146,7 @@ function hangup(p) {
 
 const OPS = {
   hello: (m, c) => tell({
-    ev: "hello", protocol: PROTOCOL, pid: process.pid, current: born !== null && identity() === born,
+    ev: "hello", protocol: PROTOCOL, pid: process.pid, version,
     panes: [...panes.values()].map((p) => ({ id: p.id, pid: p.proc.pid, cwd: p.cwd, title: p.title })),
   }, c),
   spawn,
@@ -211,5 +202,6 @@ function leave() {
 
 process.on("SIGHUP", () => {}); // Maeve's own terminal closing is not our business
 for (const s of ["SIGTERM", "SIGINT"]) process.on(s, leave);
-process.umask(0o077);
+const umask = process.umask(0o077); // for the socket, which is made right away
 server.listen(sock, leaveIfIdle);
+process.umask(umask); // the shells have the user's own
