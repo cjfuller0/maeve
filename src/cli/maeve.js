@@ -9,6 +9,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 const settings = require("../shared/settings");
 const settingsFile = require("../shared/settings-file");
+const ghostty = require("../shared/ghostty");
 
 const USAGE = `usage:
   maeve notify [--title T] [BODY]       flag this pane
@@ -29,6 +30,7 @@ const USAGE = `usage:
   maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
+  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin]
   maeve layout tiled|main-vertical|...  arrange this tab's panes
   maeve zoom [PANE] | swap PANE PANE | resize [PANE] left|right|up|down [PERCENT]
   maeve move PANE [--beside PANE] [--down]
@@ -191,7 +193,24 @@ function themeNames() {
     const name = JSON.parse(m[1]);
     if (!out.some((t) => t.name.toLowerCase() === name.toLowerCase())) out.push({ name, dark: lum(m[2]) < 0.25 });
   }
+  for (const [name, s] of Object.entries(ghostty.themesIn(themesDir()))) {
+    const i = out.findIndex((t) => t.name.toLowerCase() === name.toLowerCase());
+    if (i >= 0) out.splice(i, 1);
+    out.push({ name, dark: lum(s.slice(0, 6)) < 0.25 });
+  }
   return out;
+}
+
+/** The user's own themes, as Ghostty theme files. */
+const themesDir = () => path.join(path.dirname(settingsFile.settingsPath()), "themes");
+
+/** A bundled or own theme for a Ghostty config: {name, colours}, or null. */
+function ghosttyTheme(name) {
+  const hit = themeNames().find((t) => t.name.toLowerCase() === name.toLowerCase());
+  if (!hit) return null;
+  const src = path.join(__dirname, "..", "renderer", "themes-ghostty.js").replace(`app.asar.unpacked${path.sep}`, `app.asar${path.sep}`);
+  const m = fs.readFileSync(src, "utf8").split("\n").find((l) => l.startsWith(`  ${JSON.stringify(hit.name)}: "`));
+  return { name: hit.name, colours: ghostty.themesIn(themesDir())[hit.name] || (m ? m.slice(m.indexOf('": "') + 4, -2) : "") };
 }
 
 /** A theme's exact name, or an error that suggests near matches. */
@@ -273,6 +292,25 @@ async function config([sub, ...args]) {
       });
       if (code) throw new Error(`the editor (${editor || "nano or vi"}) exited with ${code}; the file is ${where}`);
       return warn(settingsFile.load(file).problems);
+    }
+    case "import-ghostty": {
+      const from = args[0] ? [args[0]] : ghostty.configFiles();
+      if (!from.length) throw new Error("no Ghostty config found (give its path: maeve config import-ghostty FILE)");
+      const r = ghostty.fromConfig(from.flatMap((f) => ghostty.readConfig(f)), ghosttyTheme);
+      if (r.colours) {
+        fs.mkdirSync(themesDir(), { recursive: true });
+        const c = r.colours.split(" ");
+        const keys = ["background", "foreground", "cursor-color", "cursor-text", "selection-background", "selection-foreground"];
+        fs.writeFileSync(path.join(themesDir(), "My Ghostty"), [...keys.map((k, i) => c[i] && `${k} = #${c[i]}`), ...c.slice(6).map((x, i) => `palette = ${i}=#${x}`)].filter(Boolean).join("\n") + "\n");
+      }
+      const bad = Object.entries(r.settings).filter(([k, v]) => settings.check(k, v).error).map(([k]) => k);
+      for (const k of bad) delete r.settings[k];
+      if (r.missing.length) console.error(`no theme here is called ${r.missing.join(" or ")}`);
+      if (!Object.keys(r.settings).length) return console.log("Nothing in it that Maeve has a setting for.");
+      settingsFile.change(file, r.settings);
+      for (const [k, v] of Object.entries(r.settings)) console.log(`${k} = ${settings.format(v)}`);
+      if (r.colours) console.log("Your own colours are the theme \"My Ghostty\". Restart Maeve to see it.");
+      return;
     }
     default:
       throw new Error(`unknown config command "${sub}" (try: maeve config, or maeve help)`);
@@ -521,6 +559,15 @@ async function main(argv) {
       }
       const out = await require("./tmux").run(rest, { ask, me: /^%\d+$/.test(process.env.TMUX_PANE || "") ? require("./tmux").hex(process.env.TMUX_PANE.slice(1)) : surface });
       if (out) console.log(out);
+      return;
+    }
+    case "workspace": {
+      // maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--pin | --unpin] [--group G]
+      const own = rest[0] && !rest[0].startsWith("--") ? rest.shift() : surface;
+      const { opts, run } = beforeCommand(rest, ["name", "color", "colour", "about", "group"], ["pin", "unpin"]);
+      if (run || !Object.keys(opts).length) throw new Error("usage: maeve workspace [PANE] [--name NAME] [--color COLOUR|auto] [--about TEXT] [--group GROUP] [--pin | --unpin]");
+      if (!own) needSurface();
+      await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, pinned: opts.pin ? true : opts.unpin ? false : undefined });
       return;
     }
     case "layout": {

@@ -57,8 +57,8 @@ export class Pane {
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.search);
     this.term.loadAddon(new WebLinksAddon((e, url) => {
-      if (app.settings["link-click"] === "modifier" && !(mac ? e.metaKey : e.ctrlKey)) return;
-      if (app.settings["open-links-in"] === "maeve") app.openBrowser(url, this.ws);
+      if (app.settings["link-click"] === "modifier" && !(mac ? e.metaKey : e.ctrlKey) && !e.shiftKey) return;
+      if ((app.settings["open-links-in"] === "maeve") !== e.shiftKey) app.openBrowser(url, this.ws);
       else api.openExternal(url);
     }));
     const uni = new Unicode11Addon();
@@ -102,6 +102,7 @@ export class Pane {
     this.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       // the app's shortcuts: Cmd on macOS, Ctrl+Shift on Linux
+      if (this.fullScreen && app.passKeys.some((k) => pressed(e, k))) return true;
       if (mac ? e.metaKey : e.ctrlKey && e.shiftKey) return false;
       if (app.keys.some((k) => pressed(e, k))) return false;
       // a picture on this computer's clipboard is out of reach for an agent on a server
@@ -124,7 +125,10 @@ export class Pane {
     if (this.opened) return;
     this.opened = true;
     this.term.open(this.host);
-    this.term.textarea.addEventListener("focus", () => this.app.onPaneFocus(this));
+    const tell = () => document.activeElement === this.term.textarea && api.fullScreen(this.fullScreen);
+    this.term.textarea.addEventListener("focus", () => { this.app.onPaneFocus(this); tell(); });
+    this.term.textarea.addEventListener("blur", () => api.fullScreen(false));
+    this.term.buffer.onBufferChange(tell);
     try {
       const gl = new WebglAddon();
       gl.onContextLoss(() => gl.dispose());
@@ -168,6 +172,11 @@ export class Pane {
     this.term.resize(cols, rows);
     this.$away = el("div.away-note", { text: `Also open elsewhere, at ${cols}×${rows}` });
     this.el.append(this.$away);
+  }
+
+  /** Whether a full-screen program (vim, less, htop) is in it. */
+  get fullScreen() {
+    return this.term.buffer.active.type === "alternate";
   }
 
   applySettings(px) {

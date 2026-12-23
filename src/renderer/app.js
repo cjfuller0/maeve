@@ -7,10 +7,11 @@ import { UsagePanel } from "./usage.js";
 import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
-import { shortcuts } from "../shared/keys.js";
+import { shortcuts, readKeyList } from "../shared/keys.js";
+import { NAMES as COLOURS, readColour, readFolderColours } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
-import { getTheme, findTheme, readThemes, withMatch } from "./themes.js";
+import { addThemes, getTheme, findTheme, readThemes, withMatch } from "./themes.js";
 import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
 import { answer } from "./control.js";
@@ -37,6 +38,7 @@ class Group {
 class App {
   async start() {
     this.env = await api.env();
+    addThemes(this.env.themes);
     const mac = this.env.platform === "darwin";
     document.body.classList.add(mac ? "mac" : "linux");
     this.settingsState = await api.settings();
@@ -134,7 +136,7 @@ class App {
     this.$resizer.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.$resizer.setPointerCapture(e.pointerId);
-      const move = (ev) => this.setSidebarWidth(document.body.classList.contains("side-right") ? innerWidth - ev.clientX : ev.clientX);
+      const move = (ev) => this.setSidebarWidth(document.body.classList.contains("at-right") ? innerWidth - ev.clientX : ev.clientX);
       const up = () => {
         this.$resizer.removeEventListener("pointermove", move);
         this.$resizer.removeEventListener("pointerup", up);
@@ -226,7 +228,7 @@ class App {
       groups: this.groups.map((g) => ({
         name: g.name, color: g.color, collapsed: g.collapsed,
         workspaces: g.workspaces.map(function ser(ws) {
-          const d = { name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}) };
+          const d = { name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}), ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}) };
           if (ws.children.length) d.children = ws.children.map(ser);
           if (ws.collapsed) d.collapsed = true;
           return d;
@@ -260,6 +262,9 @@ class App {
         try {
           ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh }), g, { parent });
           ws.collapsed = !!wd.collapsed;
+          ws.color = readColour(wd.color);
+          ws.about = String(wd.about || "");
+          ws.pinned = !!wd.pinned;
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
         }
@@ -519,6 +524,9 @@ class App {
       { id: "rename", label: "Rename…" },
       { id: "new", label: "New Workspace Here" },
       { id: "child", label: "New Child Workspace" },
+      { label: "Colour", submenu: [{ id: "color:", label: `${ws.color ? "" : "✓ "}Automatic` }, ...COLOURS.map((c) => ({ id: `color:${c}`, label: (c === ws.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) }))] },
+      { id: "about", label: ws.about ? "Change Description…" : "Add Description…" },
+      { id: "pin", label: ws.pinned ? "Unpin" : "Pin to the Top" },
       null,
       { id: "up", label: "Move Up" },
       { id: "down", label: "Move Down" },
@@ -543,6 +551,11 @@ class App {
     if (id === "rename") this.startRename({ ws });
     else if (id === "new") { this.select(ws); this.newWorkspace(); }
     else if (id === "child") this.newWorkspace({ parent: ws });
+    else if (id.startsWith("color:")) this.style(ws, { color: id.slice(6) });
+    else if (id === "about") {
+      const text = await ask({ title: "Description", text: `For ${ws.displayName()}, shown in the sidebar`, value: ws.about, input: true, empty: true, ok: "Save" });
+      if (text != null) this.style(ws, { about: text });
+    } else if (id === "pin") this.style(ws, { pinned: !ws.pinned });
     else if (id === "indent") this.indent(ws);
     else if (id === "outdent") this.outdent(ws);
     else if (id === "toggle") this.toggleSubtree(ws);
@@ -553,6 +566,21 @@ class App {
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
     else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
     else if (id === "close") ws.close();
+  }
+
+  /** Change a workspace's colour, description or pin. */
+  style(ws, { color, about, pinned }) {
+    if (color !== undefined) ws.color = readColour(color);
+    if (about !== undefined) ws.about = about.trim();
+    if (pinned !== undefined && pinned !== ws.pinned) {
+      ws.pinned = pinned;
+      const list = this.siblings(ws);
+      list.splice(list.indexOf(ws), 1);
+      const at = list.findIndex((x) => !x.pinned);
+      list.splice(at < 0 ? list.length : at, 0, ws);
+    }
+    this.refresh(true);
+    this.saveSoon();
   }
 
   async groupMenu(g) {
@@ -883,9 +911,17 @@ class App {
   /** What settings do outside the terminals. */
   applyChrome() {
     const s = this.settings;
-    document.body.classList.toggle("side-right", s["sidebar-position"] === "right");
+    for (const side of ["right", "top", "bottom"]) document.body.classList.toggle(`at-${side}`, s["sidebar-position"] === side);
+    document.body.classList.toggle("side-flat", this.flat);
+    this.passKeys = readKeyList(s["full-screen-keys"]).list || [];
+    this.folderRules = readFolderColours(s["folder-colours"]).rules || [];
     document.documentElement.style.setProperty("--side-zoom", s["sidebar-text-size"] / 100);
     this.keys = Object.values(shortcuts(this.env.platform === "darwin", s.shortcuts)).filter(Boolean);
+  }
+
+  /** The sidebar is a row along the top or bottom. */
+  get flat() {
+    return ["top", "bottom"].includes(this.settings["sidebar-position"]);
   }
 
   /** Take on settings read from the file. */
@@ -1302,7 +1338,7 @@ class App {
     const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}${depth ? ".child" : ""}${last ? ".last" : ""}`, {
       draggable: !editing ? "true" : null,
       style: {
-        ...(ws.group.name != null ? { borderLeftColor: GROUP_COLORS[ws.group.color] } : {}),
+        ...(ws.colour() ? { [this.flat ? "borderTopColor" : "borderLeftColor"]: ws.colour() } : {}),
         "--depth": String(depth),
       },
       on: {
@@ -1352,7 +1388,9 @@ class App {
         title: hidden.map((c) => c.displayName()).join("\n"),
         text: `+${hidden.length}`,
       }) : null,
+      ws.pinned ? el("span.ws-pin", { text: "⌃", title: "Pinned" }) : null,
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
+    ws.about ? el("div.ws-about", { text: ws.about, title: ws.about }) : null,
     pills.length ? el("div.pills", pills) : null,
     parts.length || ports.length ? el("div.ws-meta.with-ports", parts.length ? el("span", { text: parts.join("  ·  ") }) : null, ports) : null,
     ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
@@ -1391,8 +1429,10 @@ class App {
       box.append(el("pre.preview-body", { text: p.snapshot() || "(empty)" }));
     }
     if (ws.panes.length > shown.length) box.append(el("div.preview-head", { text: `+${ws.panes.length - shown.length} more panes` }));
-    box.style.left = `${r.right + 8}px`;
-    box.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 380))}px`;
+    const left = this.flat ? Math.min(r.left, innerWidth - 480) : document.body.classList.contains("at-right") ? r.left - 480 : r.right + 8;
+    box.style.left = `${Math.max(8, left)}px`;
+    box.style.top = this.flat && r.top < innerHeight / 2 ? `${r.bottom + 8}px` : this.flat ? "auto" : `${Math.max(8, Math.min(r.top, innerHeight - 380))}px`;
+    box.style.bottom = this.flat && r.top >= innerHeight / 2 ? `${innerHeight - r.top + 8}px` : "auto";
     box.classList.add("show");
   }
 
@@ -1416,7 +1456,7 @@ function setGroup(ws, group) {
 
 function dropZone(row, e) {
   const r = row.getBoundingClientRect();
-  const y = (e.clientY - r.top) / r.height;
+  const y = document.body.classList.contains("side-flat") ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
   return y < 0.25 ? "above" : y > 0.75 ? "below" : "into";
 }
 

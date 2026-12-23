@@ -24,6 +24,8 @@ const review = require("./review");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
+const { readKeyList, pressed } = require("../shared/keys");
+const { themesIn } = require("../shared/ghostty");
 
 const IS_MAC = process.platform === "darwin";
 const HOME = os.homedir();
@@ -90,6 +92,8 @@ const remotes = new Remotes(() => ({
   env: { SSH_ASKPASS: ASKPASS, SSH_ASKPASS_REQUIRE: "force", DISPLAY: process.env.DISPLAY || ":0", MAEVE_SOCKET: SOCK },
 }));
 const ASKPASS = path.join(RUNTIME_DIR, "askpass");
+let fullScreenProgram = false; // the focused pane runs vim or the like
+let menuOpen = false;
 let stopOnQuit = false; // "Quit and Stop Everything"
 const usage = new Usage();
 let runningVendors = new Set();
@@ -265,7 +269,20 @@ function createWindow(saved) {
   win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   win.once("ready-to-show", () => win.show());
   win.on("focus", () => send("win:focus", true));
-  win.on("blur", () => send("win:focus", false));
+  win.on("blur", () => {
+    send("win:focus", false);
+    // a moment later: a menu or dialog of our own isn't leaving
+    if (isDropdown() && settings.values["dropdown-hides"]) {
+      setTimeout(() => win && !quitting && isDropdown() && !BrowserWindow.getFocusedWindow() && !win.webContents.isDevToolsFocused() && !menuOpen && win.hide(), 150);
+    }
+  });
+  if (isDropdown()) applyWindowStyle();
+  // keys that a full-screen program is to get, not the menu
+  win.webContents.on("before-input-event", (_e, input) => {
+    if (input.type !== "keyDown") return;
+    const e = { key: input.key, code: input.code, ctrlKey: input.control, altKey: input.alt, shiftKey: input.shift, metaKey: input.meta };
+    win.webContents.setIgnoreMenuShortcuts(fullScreenProgram && (readKeyList(settings.values["full-screen-keys"]).list || []).some((k) => pressed(e, k)));
+  });
   win.on("close", (e) => {
     if (savedOnQuit) return;
     e.preventDefault();
@@ -305,7 +322,7 @@ function finishQuit() {
 
 function writeSession(data) {
   if (!data || !win) return;
-  data.window = { ...win.getNormalBounds(), maximized: win.isMaximized() };
+  data.window = { ...(normalBounds || win.getNormalBounds()), maximized: win.isMaximized() };
   try {
     session.save(SESSION_FILE(), data);
   } catch (e) {
@@ -509,8 +526,35 @@ function applyKeys() {
 
 function toggleWindow() {
   if (!win) return;
-  if (win.isVisible() && win.isFocused()) win.hide();
-  else raise();
+  if (win.isVisible() && win.isFocused()) return win.hide();
+  if (isDropdown()) placeDropdown();
+  raise();
+}
+
+// ---- dropdown: along the top of the screen the pointer is on
+let normalBounds = null; // where the window was before
+const isDropdown = () => settings.values["window-style"] === "dropdown";
+
+function placeDropdown() {
+  const a = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  if (win.isMaximized()) win.unmaximize();
+  win.setBounds({ x: a.x, y: a.y, width: a.width, height: Math.round((a.height * settings.values["dropdown-height"]) / 100) });
+}
+
+function applyWindowStyle() {
+  if (!win) return;
+  const on = isDropdown();
+  if (on) {
+    normalBounds ||= win.getNormalBounds();
+    placeDropdown();
+  } else if (normalBounds) {
+    win.setBounds(normalBounds);
+    normalBounds = null;
+  }
+  win.setAlwaysOnTop(on);
+  win.setSkipTaskbar(on && !IS_MAC);
+  if (on) win.setVisibleOnAllWorkspaces(true);
+  else win.setVisibleOnAllWorkspaces(false);
 }
 
 function reloadSettings() {
@@ -518,8 +562,10 @@ function reloadSettings() {
   if (same(next, settings)) return;
   const usageChanged = next.values["usage-period"] !== settings.values["usage-period"];
   const keysChanged = ["shortcuts", "global-shortcut"].some((k) => next.values[k] !== settings.values[k]);
+  const styleChanged = ["window-style", "dropdown-height"].some((k) => next.values[k] !== settings.values[k]);
   settings = next;
   if (keysChanged) applyKeys();
+  if (styleChanged) applyWindowStyle();
   forceSlow = true;
   send("settings:changed", settingsState());
   if (usageChanged) sendUsage();
@@ -574,10 +620,12 @@ function wireIpc() {
   const openArg = process.argv.find((a) => a.startsWith("--cwd="));
   const openCwd = openArg ? openArg.slice(6) : null;
   ipcMain.handle("env", () => ({
+    themes: themesIn(path.join(path.dirname(SETTINGS_FILE), "themes")),
     platform: process.platform, home: HOME, font: process.env.MAEVE_FONT || null, cwd: process.cwd(),
     openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
+  ipcMain.on("pane:alt", (_e, on) => (fullScreenProgram = !!on));
   ipcMain.on("pty:write", (_e, id, data) => (remotes.has(id) ? remotes : ptys).write(id, data));
   ipcMain.on("pty:resize", (_e, id, cols, rows) => (remotes.has(id) ? remotes : ptys).resize(id, cols, rows));
   ipcMain.on("pty:hangup", (_e, id) => {
@@ -610,7 +658,8 @@ function wireIpc() {
       enabled: it.enabled !== false,
       ...(it.submenu ? { submenu: toTemplate(it.submenu) } : { click: () => (chosen = it.id) }),
     }));
-    Menu.buildFromTemplate(toTemplate(items)).popup({ window: win, callback: () => setTimeout(() => resolve(chosen), 0) });
+    Menu.buildFromTemplate(toTemplate(items)).popup({ window: win, callback: () => setTimeout(() => { menuOpen = false; resolve(chosen); }, 0) });
+    menuOpen = true;
   }));
   ipcMain.handle("browser:drive", async (_e, id, op, args, timeout) => {
     try {

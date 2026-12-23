@@ -4,7 +4,8 @@
 import { Pane } from "./pane.js";
 import { BrowserPane } from "./browser.js";
 import { ReviewPane } from "./review.js";
-import { el, newId, basename } from "./util.js";
+import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
+import { folderColour } from "../shared/colours.js";
 
 export class Workspace {
   constructor(app, { layout, cwd, name, run, url, ssh } = {}) {
@@ -17,6 +18,9 @@ export class Workspace {
     this.children = [];
     this.collapsed = false;
     this.name = name || null;
+    this.color = null; // its own, over its folder's and its group's
+    this.about = ""; // a line of the user's about it
+    this.pinned = false; // kept at the top of its group
     this.panes = [];
     this.note = "";
     this.ports = [];
@@ -52,6 +56,12 @@ export class Workspace {
     if (!t) return;
     t.focused = p;
     if (t !== this.tab) this.showTab(t, false);
+  }
+
+  /** The colour of its edge in the sidebar, or null. */
+  colour() {
+    const dir = !this.ssh && this.focused?.cwd();
+    return resolveColor(this.color) || (dir && resolveColor(folderColour(this.app.folderRules, dir, this.app.env.home))) || (this.group?.name != null ? GROUP_COLORS[this.group.color] : null);
   }
 
   tabOf(p) {

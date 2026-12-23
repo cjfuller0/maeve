@@ -59,6 +59,8 @@ const describe = (p) => ({
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+import { NAMES, readColour } from "../shared/colours.js";
+
 const COMMANDS = {
   list: (app) => app.allWs().flatMap((ws) => ws.panes.map(describe)),
 
@@ -174,6 +176,16 @@ const COMMANDS = {
       ws.resize(p, ...d, (m.by || 5) / 100);
     } else if (m.op === "size") ws.setShare(p, m.width, m.height);
     app.refreshSoon();
+    return {};
+  },
+
+  /** A workspace's looks: name, colour, description, pin, group. */
+  workspace(app, m) {
+    const { ws } = findPane(app, m.pane);
+    if (m.color && m.color !== "auto" && !readColour(m.color)) throw new Error(`"${m.color}" is not a colour (${NAMES.join(", ")}, or like #ff8800)`);
+    if (m.name !== undefined) ws.name = m.name || null;
+    app.style(ws, { color: m.color, about: m.about, pinned: m.pinned });
+    if (m.group) app.placeWs(ws, { group: app.findGroup(m.group) });
     return {};
   },
 

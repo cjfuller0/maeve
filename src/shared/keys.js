@@ -77,6 +77,17 @@ function readShortcuts(text) {
   return { map };
 }
 
+/** "Ctrl+PageUp, Ctrl+PageDown" -> {list} or {error}. */
+function readKeyList(text) {
+  const list = [];
+  for (const item of String(text || "").split(/,\s+/).filter((x) => x.trim())) {
+    const r = readShortcut(item);
+    if (r.error) return r;
+    list.push(r.value);
+  }
+  return { list };
+}
+
 /** command -> shortcut, with the user's own. A shortcut they reuse leaves its old command. */
 function shortcuts(mac, text) {
   const own = readShortcuts(text).map || {};
@@ -102,4 +113,4 @@ function pressed(e, shortcut) {
   return /^[A-Z]$/.test(key) ? e.code === `Key${key}` : /^\d$/.test(key) ? e.code === `Digit${key}` : false;
 }
 
-module.exports = { COMMANDS, readShortcut, readShortcuts, shortcuts, pressed };
+module.exports = { COMMANDS, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("maeve", {
   worktree: (dir, branch) => ipcRenderer.invoke("git:worktree", dir, branch),
   customCommands: (dir) => ipcRenderer.invoke("commands:custom", dir),
   runCommand: (cmd) => ipcRenderer.send("command:run", cmd),
+  fullScreen: (on) => ipcRenderer.send("pane:alt", on),
   popupMenu: (items) => ipcRenderer.invoke("menu:popup", items),
   notify: (n) => ipcRenderer.send("notify", n),
   badge: (count) => ipcRenderer.send("badge", count),

@@ -2,7 +2,8 @@
 // `maeve config`. The file is plain "key = value" lines with # comments. Changing a
 // setting from the app edits only that line, so comments and order survive.
 
-const { readShortcut, readShortcuts } = require("./keys");
+const { readShortcut, readShortcuts, readKeyList } = require("./keys");
+const { readFolderColours } = require("./colours");
 
 const VENDOR_IDS = ["claude", "codex", "cursor", "gemini", "copilot", "other"];
 
@@ -31,15 +32,23 @@ const SETTINGS = [
 
   { key: "keep-last-screen", type: "bool", default: false, label: "Keep a program's last screen", help: "When a full-screen program closes, leave what it showed in the scrollback" },
   { key: "link-click", type: "choice", options: ["click", "modifier"], default: "click", label: "Open links with", help: "A click, or a click while holding Ctrl (Cmd on a Mac)" },
-  { key: "open-links-in", type: "choice", options: ["browser", "maeve"], default: "browser", label: "Open links in", help: "Your own browser, or a page beside the terminal" },
+  { key: "open-links-in", type: "choice", options: ["browser", "maeve"], default: "browser", label: "Open links in", help: "Your own browser, or a page beside the terminal. Shift+click opens the other one" },
 
   { section: "Keyboard" },
   { key: "shortcuts", type: "text", default: null, valid: readShortcuts, label: "Shortcuts", help: "Your own, e.g. split-right: Ctrl+Alt+S, find: none. The names: maeve config keys" },
   { key: "global-shortcut", type: "text", default: null, valid: readShortcut, label: "Show or hide Maeve", help: "Works from any app, e.g. F12. On Wayland, set your desktop to run: maeve toggle" },
 
+  { key: "full-screen-keys", type: "text", default: null, valid: readKeyList, label: "Keys for full-screen programs", help: "Shortcuts that vim and the like get instead of Maeve, e.g. Ctrl+PageUp, Ctrl+PageDown" },
+
+  { section: "Window" },
+  { key: "window-style", type: "choice", options: ["normal", "dropdown"], default: "normal", label: "Style", help: "dropdown: along the top of the screen, above other windows, for the show or hide shortcut" },
+  { key: "dropdown-height", type: "number", default: 50, min: 20, max: 100, step: 5, label: "Dropdown height", help: "In percent of the screen", when: { "window-style": "dropdown" } },
+  { key: "dropdown-hides", type: "bool", default: true, label: "Hide when you leave it", help: "Clicking another window hides the dropdown", when: { "window-style": "dropdown" } },
+
   { section: "Sidebar" },
-  { key: "sidebar-position", type: "choice", options: ["left", "right"], default: "left", label: "Side", help: "Which side of the window it is on" },
+  { key: "sidebar-position", type: "choice", options: ["left", "right", "top", "bottom"], default: "left", label: "Side", help: "Which side of the window it is on. At the top or bottom, workspaces are in a row" },
   { key: "sidebar-text-size", type: "number", default: 100, min: 70, max: 200, step: 5, label: "Text size", help: "In percent, 70 to 200" },
+  { key: "folder-colours", type: "text", default: null, valid: readFolderColours, label: "Colours by folder", help: "For workspaces there, e.g. ~/work: blue, ~/code/maeve: #ff8800" },
   { key: "show-git", type: "bool", default: true, label: "Branch and pull request", help: "Show them on each workspace" },
   { key: "show-ci", type: "bool", default: true, label: "CI status", help: "Look up GitHub Actions with the gh command" },
   { key: "show-ports", type: "bool", default: true, label: "Listening ports", help: "Show ports opened by programs in the workspace" },

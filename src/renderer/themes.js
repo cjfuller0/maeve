@@ -136,6 +136,17 @@ export function listThemes() {
   return listCache;
 }
 
+/** The user's own, from the themes folder: {name: colours}. */
+export function addThemes(own) {
+  for (const [name, s] of Object.entries(own || {})) {
+    if (byName.has(name.toLowerCase())) continue;
+    for (const k of Object.keys(GHOSTTY)) if (k.toLowerCase() === name.toLowerCase()) delete GHOSTTY[k];
+    GHOSTTY[name] = s;
+    resolved.delete(name);
+  }
+  listCache = null;
+}
+
 /** A theme by name, case-insensitively; null if there is none. */
 export function findTheme(name) {
   const key = String(name || "").trim().toLowerCase();

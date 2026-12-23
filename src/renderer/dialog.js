@@ -10,7 +10,7 @@ export function ask(opts) {
   return mine;
 }
 
-function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", suggest = [] }) {
+function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", value = "", empty = false, suggest = [] }) {
   return new Promise((resolve) => {
     const before = document.activeElement;
     const done = (v) => {
@@ -19,10 +19,10 @@ function show({ title, text, ok = "OK", secret = false, input = false, placehold
       resolve(v);
     };
     const field = input || secret ? el("input.dlg-input", {
-      type: secret ? "password" : "text", spellcheck: "false", autocomplete: "off", placeholder, "aria-label": title,
+      type: secret ? "password" : "text", value, spellcheck: "false", autocomplete: "off", placeholder, "aria-label": title,
       ...(suggest.length ? { list: "dlg-suggest" } : {}),
     }) : null;
-    const accept = () => (field && !secret && !field.value.trim() ? field.focus() : done(field ? field.value : true));
+    const accept = () => (field && !secret && !empty && !field.value.trim() ? field.focus() : done(field ? field.value : true));
     const yes = el("button.set-btn.dlg-ok", { text: ok, on: { click: accept } });
     const box = el("div.dlg", { role: "dialog", "aria-modal": "true", "aria-label": title },
       el("b", { text: title }), text ? el("div.dlg-text", { text }) : null, field,
