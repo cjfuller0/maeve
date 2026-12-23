@@ -700,7 +700,7 @@ function applyWindowStyle() {
   } else if (normalBounds) {
     // macOS remembers the size that was asked for, even one larger than the screen
     const { workArea: a } = screen.getDisplayMatching(normalBounds);
-    win.setBounds({ ...normalBounds, width: Math.min(normalBounds.width, a.width), height: Math.min(normalBounds.height, a.height) });
+    win.setBounds(IS_MAC ? { ...normalBounds, width: Math.min(normalBounds.width, a.width), height: Math.min(normalBounds.height, a.height) } : normalBounds);
     normalBounds = null;
   }
   win.setAlwaysOnTop(on);
