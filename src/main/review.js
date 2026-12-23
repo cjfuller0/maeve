@@ -6,6 +6,8 @@ const path = require("path");
 
 const MAX = 6 << 20;
 
+const LONG = 300_000; // hooks and the network take their time
+
 /** The same for a server, by its Host (remote.js). */
 const overThere = (host) => async (cwd, ...args) => {
   const r = await host.exec(["git", "-c", "core.quotepath=off", ...args], { cwd });
@@ -17,7 +19,7 @@ const overThere = (host) => async (cwd, ...args) => {
 function here(cwd, ...args) {
   return new Promise((resolve, reject) => {
     // no optional locks: an agent's own git commands must not find the index locked
-    execFile("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: MAX, timeout: 20_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
+    execFile("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: MAX, timeout: /^(commit|push|pull)$/.test(args.find((a) => a[0] !== "-")) ? LONG : 20_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
       (e, out, err) => {
         if (!e) return resolve(out);
         if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return reject(new Error("The changes are too large to show"));
@@ -52,6 +54,57 @@ function asNew(root, file) {
   }
 }
 
+/** The branch, and how far it and its upstream are apart, as of the last fetch or push. */
+async function branch(root, git) {
+  const out = await git(root, "status", "--porcelain=v2", "--branch", "--untracked-files=no").catch(() => "");
+  const [, ahead, behind] = out.match(/^# branch\.ab \+(\d+) -(\d+)$/m) || [];
+  const name = out.match(/^# branch\.head (.*)$/m)?.[1] || null;
+  return { name: name === "(detached)" ? null : name, tracks: ahead !== undefined, ahead: +ahead || 0, behind: +behind || 0 };
+}
+
+/** The latest commits: [{hash, subject, who, t, pushed}]. */
+async function history(dir, there = null) {
+  const git = there ? overThere(there) : here;
+  const out = await git(dir, "log", "-n", "100", "--format=%H%x1f%s%x1f%an%x1f%ct").catch((e) => { if (/does not have any commits/.test(e.message)) return ""; throw e; });
+  const ahead = new Set((await git(dir, "rev-list", "-n", "100", "@{upstream}..HEAD").catch(() => "")).split("\n"));
+  const tracks = await git(dir, "rev-parse", "-q", "--verify", "@{upstream}").then(() => true, () => false);
+  return out.split("\n").filter(Boolean).map((l) => {
+    const [hash, subject, who, t] = l.split("\x1f");
+    return { hash, subject, who, t: t * 1000, pushed: tracks ? !ahead.has(hash) : null };
+  });
+}
+
+/** What one commit changed; of a merge, against its first parent. */
+async function shown(dir, hash, there = null) {
+  if (!/^[0-9a-f]{7,64}$/.test(hash)) throw new Error("no such commit");
+  const git = there ? overThere(there) : here;
+  const text = await git(dir, "show", "--format=", "--first-parent", "-m", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", hash, "--");
+  return { text, more: 0, message: (await git(dir, "log", "-1", "--format=%B", hash)).trim() };
+}
+
+/** push or pull. A pull only goes forward: anything else is for the user, or an agent. */
+async function sync(dir, how, there = null) {
+  const git = there ? overThere(there) : here;
+  if (how === "pull") await git(dir, "pull", "-q", "--ff-only");
+  else await push(dir, git);
+  return {};
+}
+
+/** Back to how a file is in the last commit. trash(path): for a file git doesn't have. */
+async function discard(dir, { path: file, from, status }, trash, there = null) {
+  const git = there ? overThere(there) : here;
+  const root = (await git(dir, "rev-parse", "--show-toplevel")).trim();
+  const lit = "--literal-pathspecs";
+  if (status === "new" || status === "renamed") {
+    if (there) throw new Error("a new file on a server can't be put in the trash: remove it there yourself");
+    await git(root, lit, "rm", "-q", "--cached", "--ignore-unmatch", "--", file);
+    await trash(path.join(root, file));
+    if (!from) return {};
+  }
+  await git(root, lit, "restore", "--source=HEAD", "--staged", "--worktree", "--", from || file);
+  return {};
+}
+
 /** The changes in dir's repository. since: "commit" (not committed yet) or "branch". */
 async function changes(dir, since, there = null) {
   const git = there ? overThere(there) : here;
@@ -61,12 +114,13 @@ async function changes(dir, since, there = null) {
   if (since === "branch" && !fork) throw new Error("There is no main branch to compare with");
   const against = fork?.base || head || "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // the empty tree
   const text = await git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", against, "--");
+  const at = await branch(root, git);
   const fresh = (await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean);
   if (there && fresh.length) {
     const { out } = await there.exec(["sh", "-c", 'for f; do git -c core.quotepath=off diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$f"; done', "sh", ...fresh.slice(0, 300)], { cwd: root });
-    return { root, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + out };
+    return { root, at, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + out };
   }
-  return { root, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + fresh.slice(0, 300).map((f) => asNew(root, f)).join("") };
+  return { root, at, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + fresh.slice(0, 300).map((f) => asNew(root, f)).join("") };
 }
 
 /** A folder with branch checked out, next to the repository; made if there is none. */
@@ -85,17 +139,29 @@ async function worktree(dir, branch, there = null) {
   return { path: to, made: true };
 }
 
-/** Commit everything the review shows, and maybe push. Hooks and signing are git's to do. */
-async function commit(dir, message, push, there = null) {
+async function push(root, git) {
+  const branch = (await git(root, "symbolic-ref", "--short", "HEAD")).trim();
+  const tracks = await git(root, "rev-parse", "--abbrev-ref", "@{upstream}").then(() => true, () => false);
+  await git(root, "push", "-q", ...(tracks ? [] : ["-u", "origin", branch]));
+}
+
+/** Commit everything the review shows, or only some files, and maybe push. Hooks and
+ * signing are git's to do. */
+async function commit(dir, message, andPush, there = null, only = null) {
   const git = there ? overThere(there) : here;
   if (!message.trim()) throw new Error("a commit needs a message");
   const root = (await git(dir, "rev-parse", "--show-toplevel")).trim();
-  await git(root, "add", "-A");
-  await git(root, "commit", "-q", "-m", message);
-  if (!push) return {};
-  const branch = (await git(root, "symbolic-ref", "--short", "HEAD")).trim();
-  const tracks = await git(root, "rev-parse", "--abbrev-ref", "@{upstream}").then(() => true, () => false);
-  await git(root, "push", "-q", ...(tracks ? [] : ["-u", "origin", branch])).catch((e) => { throw new Error(`Committed, but not pushed: ${e.message}`); });
+  if (only) {
+    if (!only.length) throw new Error("no file is chosen");
+    // what else is staged stays so
+    await git(root, "--literal-pathspecs", "add", "-A", "--", ...only);
+    await git(root, "--literal-pathspecs", "commit", "-q", "-m", message, "--", ...only);
+  } else {
+    await git(root, "add", "-A");
+    await git(root, "commit", "-q", "-m", message);
+  }
+  if (!andPush) return {};
+  await push(root, git).catch((e) => { throw new Error(`Committed, but not pushed: ${e.message}`); });
   return { pushed: true };
 }
 
@@ -135,4 +201,4 @@ function customCommands(userFile, dir) {
   return out;
 }
 
-module.exports = { commit, isWorktree, removeWorktree, changes, worktree, customCommands };
+module.exports = { history, shown, sync, discard, commit, isWorktree, removeWorktree, changes, worktree, customCommands };

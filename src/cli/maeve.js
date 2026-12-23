@@ -31,6 +31,7 @@ const USAGE = `usage:
   maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
+  maeve note [PANE] [TEXT | --set TEXT]  the workspace's notes: read, add a line, or replace them
   maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin] [--mute|--unmute]
   maeve open FILE[:LINE]                in the files pane, beside this terminal
   maeve layout save NAME | open NAME [--cwd DIR] | list
@@ -703,6 +704,16 @@ async function main(argv) {
       }
       const r = await ask({ ...m, op, args });
       if (r.pane || r.text) console.log(r.pane || r.text);
+      return;
+    }
+    case "note": {
+      const set = rest[0] === "--set" || rest[1] === "--set";
+      const words = rest.filter((x) => x !== "--set");
+      const pane = /^[0-9a-f]{12}$/.test(words[0] || "") ? words.shift() : surface;
+      if (!pane) needSurface();
+      const text = words.join(" ") === "-" ? (await readStdin()).replace(/\n$/, "") : words.join(" ");
+      const r = await ask({ cmd, pane, ...(words.length || set ? { text, set } : {}) });
+      if (r.text) console.log(r.text);
       return;
     }
     case "focus":

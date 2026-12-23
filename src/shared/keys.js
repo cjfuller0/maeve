@@ -69,6 +69,7 @@ const COMMANDS = {
   "next-prompt": ["Next Command", "Cmd+Down", "Ctrl+Shift+Alt+Down"],
   "copy-output": ["Copy the Last Command's Output", null, null],
   "select-output": ["Select a Command's Output", null, null],
+  "notes": ["Notes", "Cmd+Alt+N", "Ctrl+Alt+N"],
   "search-everywhere": ["Search Everywhere…", "Cmd+Shift+H", "Ctrl+Shift+H"],
   "find-next": ["Find Next", "Cmd+G", "F3"],
   "find-prev": ["Find Previous", "Cmd+Shift+Alt+G", "Shift+F3"],

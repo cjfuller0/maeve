@@ -4,6 +4,7 @@
 
 const { readShortcut, readShortcuts, readKeyList } = require("./keys");
 const { readFolderColours } = require("./colours");
+const { readHighlights } = require("./highlights");
 
 const VENDOR_IDS = ["claude", "codex", "cursor", "gemini", "copilot", "other"];
 
@@ -39,6 +40,9 @@ const SETTINGS = [
 
   { key: "open-files-in", type: "text", default: null, label: "Open files in", help: "For paths clicked in a terminal: auto is the files pane, or an editor, e.g. code, nvim, or zed {file}:{line}" },
 
+  { key: "highlights", type: "text", default: null, valid: readHighlights, label: "Highlight", help: "Words or /patterns/ in terminals, e.g. error: red, /took \\d+ms/: yellow" },
+  { key: "inline-images", type: "bool", default: true, label: "Pictures in terminals", help: "Show those that programs send (Sixel and iTerm2's way)" },
+
   { section: "Keyboard" },
   { key: "option-key", type: "choice", options: ["alt", "left-alt", "right-alt", "text"], default: "alt", label: "Option key (Mac)", help: "alt: for programs, as Alt. text: for characters such as @ and ~. left-alt, right-alt: only that one is Alt" },
   { key: "shortcuts", type: "text", default: null, valid: readShortcuts, label: "Shortcuts", help: "Your own, e.g. split-right: Ctrl+Alt+S, find: none. The names: maeve config keys" },
@@ -50,6 +54,9 @@ const SETTINGS = [
   { key: "window-style", type: "choice", options: ["normal", "dropdown"], default: "normal", label: "Style", help: "dropdown: along the top of the screen, above other windows, for the show or hide shortcut" },
   { key: "dropdown-height", type: "number", default: 50, min: 20, max: 100, step: 5, label: "Dropdown height", help: "In percent of the screen", when: { "window-style": "dropdown" } },
   { key: "dropdown-hides", type: "bool", default: true, label: "Hide when you leave it", help: "Clicking another window hides the dropdown", when: { "window-style": "dropdown" } },
+
+  { key: "status-bar", type: "bool", default: false, label: "Status bar", help: "At the foot of the window: folder, branch, and what the pane's last command did" },
+  { key: "status-command", type: "text", default: null, label: "Your own in it", help: "A command run every 5 seconds in the pane's folder; its first line shows", when: { "status-bar": true } },
 
   { section: "Sidebar" },
   { key: "sidebar-position", type: "choice", options: ["left", "right", "top", "bottom"], default: "left", label: "Side", help: "Which side of the window it is on. At the top or bottom, workspaces are in a row" },

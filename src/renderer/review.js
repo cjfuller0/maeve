@@ -1,6 +1,6 @@
 // The review pane: what changed in the repository, as it changes. A click on a line writes
 // a comment; the comments go to the agent in the workspace as one prompt.
-import { el, newId, basename } from "./util.js";
+import { el, newId, basename, ago } from "./util.js";
 import { parseDiff, reviewMessage } from "../shared/diff.js";
 import { reply } from "./alerts.js";
 import { ask } from "./dialog.js";
@@ -15,15 +15,18 @@ export class ReviewPane {
       status: {}, procs: [], vendors: [], unreadAt: 0, title: "Changes", url: "", osc: null, fg: null, asking: null, claude: null, lastOutput: 0,
     });
     this.comments = new Map(); // key -> {path, line, code, gone, text}
+    this.left = new Set(); // paths that stay out of the commit
     this.folded = new Map(); // path -> folded or not, once chosen
     this.$since = el("select.set-input", { "aria-label": "Compare with", on: { change: (e) => { this.since = e.target.value; this.last = null; this.load(); } } },
-      el("option", { value: "commit", text: "Not committed" }), el("option", { value: "branch", text: "Whole branch" }));
+      el("option", { value: "commit", text: "Not committed" }), el("option", { value: "branch", text: "Whole branch" }), el("option", { value: "log", text: "History" }));
     this.$sum = el("span.rv-sum");
+    this.$pull = el("button.set-btn", { hidden: true, title: "Pull, if that only means catching up", on: { click: () => this.sync("pull") } });
+    this.$push = el("button.set-btn", { hidden: true, on: { click: () => this.sync("push") } });
     this.$commit = el("button.set-btn", { text: "Commit…", on: { click: () => this.commit() } });
     this.$send = el("button.set-btn.dlg-ok", { on: { click: () => this.send() } });
     this.$body = el("div.rv-body", { tabindex: "0", role: "region", "aria-label": "Changes", on: { focusin: () => app.onPaneFocus(this) } });
     this.el = el("div.pane.browser.review",
-      el("div.br-bar", this.$since, this.$sum, this.$commit, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
+      el("div.br-bar", this.$since, this.$sum, this.$pull, this.$push, this.$commit, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
       this.$body);
     this.el.pane = this;
     this.drawSend();
@@ -39,7 +42,8 @@ export class ReviewPane {
     if (this.loading) return;
     this.loading = true;
     const { since } = this;
-    const r = await api.changes(this.dir, since, this.ws.ssh);
+    const { ssh } = this.ws;
+    const r = since === "log" ? await api.gitHistory(this.dir, ssh) : since.startsWith("@") ? await api.gitShow(this.dir, since.slice(1), ssh) : await api.changes(this.dir, since, ssh);
     this.loading = false;
     if (since !== this.since) return this.load();
     const seen = JSON.stringify(r);
@@ -47,32 +51,89 @@ export class ReviewPane {
     this.last = seen;
     this.lastOutput = Date.now();
     this.error = r.error;
-    this.files = r.error ? [] : parseDiff(r.ok.text);
+    this.log = since === "log" ? r.ok : null;
+    this.message = r.ok?.message;
+    if (r.ok?.at) this.at = r.ok.at;
+    this.files = r.error || this.log ? [] : parseDiff(r.ok.text);
     this.more = r.ok?.more || 0;
+    if (r.ok?.root) this.root = r.ok.root;
     this.against = r.ok?.against;
     this.draw();
   }
 
   draw() {
     const top = this.$body.scrollTop;
+    const { at } = this;
+    this.$pull.hidden = !at?.behind;
+    this.$pull.textContent = `Pull ${at?.behind}`;
+    this.$push.hidden = !at?.name || (at.tracks && !at.ahead);
+    this.$push.textContent = at?.tracks ? `Push ${at.ahead}` : "Publish branch";
+    if (this.log) return this.drawLog(top);
     const add = this.files.reduce((n, f) => n + f.added, 0);
     const del = this.files.reduce((n, f) => n + f.removed, 0);
     this.$sum.replaceChildren(`${this.files.length} file${this.files.length === 1 ? "" : "s"} `, el("span.rv-plus", { text: `+${add}` }), " ", el("span.rv-minus", { text: `−${del}` }),
       this.against ? ` since ${this.against}` : "");
     this.url = `${this.files.length} file${this.files.length === 1 ? "" : "s"} +${add} −${del}`;
-    this.$body.replaceChildren(...this.files.map((f) => this.file(f)),
+    this.$body.replaceChildren(...(this.message ? [el("div.rv-message", el("button.set-btn", { text: "‹ History", on: { click: () => this.look("log") } }), ` ${this.message}`)] : []), ...this.files.map((f) => this.file(f)),
       ...(this.more ? [el("div.notes-empty", { text: `and ${this.more} more new files` })] : []),
       ...(this.error ? [el("div.notes-empty", { text: this.error })] : !this.files.length ? [el("div.notes-empty", { text: "No changes" })] : []));
     this.$body.scrollTop = top;
     this.drawSend();
   }
 
+  look(since) {
+    this.since = since;
+    this.last = null;
+    this.$body.scrollTop = 0;
+    this.load();
+  }
+
+  drawLog(top) {
+    this.$sum.textContent = "";
+    this.url = "history";
+    this.$body.replaceChildren(...this.log.map((c) => el("button.rv-log", { title: c.hash, on: { click: () => this.look(`@${c.hash}`) } },
+      el("code", { text: c.hash.slice(0, 7) }), el("span.rv-subject", { text: c.subject }), el("span.rv-when", { text: `${c.pushed === false ? "not pushed · " : ""}${c.who} · ${ago(c.t)}` }))),
+    ...(this.log.length ? [] : [el("div.notes-empty", { text: "No commits yet" })]));
+    this.$body.scrollTop = top;
+    this.drawSend();
+  }
+
+  async sync(how) {
+    this.$sum.textContent = how === "pull" ? "Pulling…" : "Pushing…";
+    const r = await api.gitSync(this.dir, how, this.ws.ssh);
+    this.last = null;
+    await this.load();
+    this.$sum.textContent = r.error || (how === "pull" ? "Pulled" : "Pushed");
+  }
+
+  async discard(f) {
+    const fresh = f.status === "new" || f.status === "renamed";
+    const yes = await ask({ title: `Discard the changes to ${basename(f.path)}?`, text: fresh ? `${f.path} goes to the trash${f.from ? `, and ${f.from} is back` : ""}.` : `${f.path} becomes what it is in the last commit. This can't be undone.`, ok: "Discard" });
+    if (!yes) return;
+    const r = await api.gitDiscard(this.dir, { path: f.path, from: f.from, status: f.status }, this.ws.ssh);
+    this.last = null;
+    await this.load();
+    if (r.error) this.$sum.textContent = r.error;
+  }
+
+  /** The files that go into the commit. */
+  chosen() {
+    return this.files.filter((f) => !this.left.has(f.path));
+  }
+
   file(f) {
+    const open = this.since === "commit";
+    const act = (text, title, fn) => el("button.rv-act", { text, title, on: { click: (e) => { e.preventDefault(); fn(); } } });
     const lines = f.hunks.reduce((n, h) => n + h.lines.length, 0);
     const folded = this.folded.get(f.path) ?? lines > MANY;
     const box = el("details.rv-file", { open: !folded, on: { toggle: () => { this.folded.set(f.path, !box.open); if (box.open) fill(); } } },
-      el("summary.rv-name", el("span", { text: f.from ? `${f.from} → ${f.path}` : f.path }), f.status === "changed" ? null : el("span.rv-status", { text: f.status }),
-        el("span.rv-plus", { text: `+${f.added}` }), el("span.rv-minus", { text: `−${f.removed}` })));
+      el("summary.rv-name", open ? el("input.rv-pick", { type: "checkbox", checked: !this.left.has(f.path), title: "In the commit", "aria-label": `${f.path}: in the commit`, on: {
+        click: (e) => e.stopPropagation(),
+        change: (e) => { if (e.target.checked) this.left.delete(f.path); else this.left.add(f.path); this.drawSend(); },
+      } }) : null, el("span", { text: f.from ? `${f.from} → ${f.path}` : f.path }), f.status === "changed" ? null : el("span.rv-status", { text: f.status }),
+        el("span.rv-plus", { text: `+${f.added}` }), el("span.rv-minus", { text: `−${f.removed}` }),
+        f.status === "deleted" ? null : act("Open", "Open the file", () => this.app.openFile(`${this.root || this.dir}/${f.path}`, f.hunks[0]?.lines.find((l) => l.kind !== "same")?.now || 1)),
+        open ? act("Discard", "Undo the changes to this file", () => this.discard(f)) : null));
     let full = false;
     const fill = () => {
       if (full) return;
@@ -125,12 +186,14 @@ export class ReviewPane {
   }
 
   async commit() {
-    const n = this.files.length;
-    const message = await ask({ title: `Commit ${n} file${n === 1 ? "" : "s"}`, text: "Everything that isn't committed yet, new files too.", input: true, placeholder: "Message", ok: "Commit", also: "Commit and push" });
+    const files = this.chosen();
+    const n = files.length;
+    const all = n === this.files.length;
+    const message = await ask({ title: `Commit ${n} file${n === 1 ? "" : "s"}`, text: all ? "Everything that isn't committed yet, new files too." : "Only the ticked files; the rest stays as it is.", input: true, placeholder: "Message", ok: "Commit", also: "Commit and push" });
     if (!message) return;
     const push = message.also === true;
     this.$sum.textContent = push ? "Committing and pushing…" : "Committing…";
-    const r = await api.commit(this.dir, push ? message.value : message, push, this.ws.ssh);
+    const r = await api.commit(this.dir, push ? message.value : message, push, this.ws.ssh, all ? null : files.flatMap((f) => (f.from ? [f.from, f.path] : [f.path])));
     this.last = null;
     await this.load();
     if (r.error) this.$sum.textContent = r.error;
@@ -142,7 +205,7 @@ export class ReviewPane {
   }
 
   drawSend() {
-    this.$commit.hidden = this.since !== "commit" || !this.files?.length;
+    this.$commit.hidden = this.since !== "commit" || !this.files?.length || !this.chosen().length;
     const n = this.comments.size;
     this.$send.hidden = !n;
     this.$send.textContent = `Send ${n} comment${n === 1 ? "" : "s"}`;

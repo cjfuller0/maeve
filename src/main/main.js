@@ -951,7 +951,17 @@ function wireIpc() {
   };
   ipcMain.handle("git:changes", outcome((dir, since, host) => review.changes(String(dir), since, host ? remotes.host(host) : null)));
   ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null)));
-  ipcMain.handle("git:commit", outcome((dir, message, push, host) => review.commit(String(dir), String(message), !!push, host ? remotes.host(host) : null)));
+  ipcMain.handle("git:commit", outcome((dir, message, push, host, only) => review.commit(String(dir), String(message), !!push, host ? remotes.host(host) : null, Array.isArray(only) ? only.map(String) : null)));
+  ipcMain.handle("git:history", outcome((dir, host) => review.history(String(dir), host ? remotes.host(host) : null)));
+  ipcMain.handle("git:show", outcome((dir, hash, host) => review.shown(String(dir), String(hash), host ? remotes.host(host) : null)));
+  ipcMain.handle("git:sync", outcome((dir, how, host) => review.sync(String(dir), how === "pull" ? "pull" : "push", host ? remotes.host(host) : null)));
+  ipcMain.handle("git:discard", outcome((dir, file, host) => review.discard(String(dir), file, (f) => eshell.trashItem(f), host ? remotes.host(host) : null)));
+  // the user's own status-command, for the bar at the foot of the window
+  ipcMain.handle("status:run", (_e, cwd) => new Promise((resolve) => {
+    const command = settings.values["status-command"];
+    if (!command) return resolve("");
+    execFile("sh", ["-c", command], { cwd: fs.existsSync(cwd) ? cwd : HOME, timeout: 4000, env: { ...process.env, PATH: process.env.PATH } }, (_e2, out) => resolve(String(out || "").split("\n")[0].slice(0, 300)));
+  }));
   ipcMain.handle("git:remove-worktree", outcome((dir, host) => review.removeWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("git:is-worktree", outcome((dir, host) => review.isWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));

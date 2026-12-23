@@ -193,6 +193,18 @@ const COMMANDS = {
     return {};
   },
 
+  /** Read a workspace's notes, or add a line to them, or replace them. */
+  note(app, m) {
+    const { ws } = findPane(app, m.pane);
+    if (m.text !== undefined) {
+      ws.notes = m.set ? m.text : `${ws.notes ? `${ws.notes.replace(/\n$/, "")}\n` : ""}${m.text}`;
+      ws.panes.find((p) => p.kind === "notes")?.show();
+      app.saveSoon();
+      return {};
+    }
+    return { text: ws.notes || "" };
+  },
+
   /** A workspace's looks: name, colour, description, pin, group. */
   workspace(app, m) {
     const { ws } = findPane(app, m.pane);

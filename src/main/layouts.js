@@ -33,7 +33,7 @@ function placed(layout, base) {
   const copy = JSON.parse(JSON.stringify(layout));
   each(copy, (leaf) => {
     delete leaf.id;
-    if (!leaf.cwd && !leaf.browser && !leaf.files && !leaf.review) leaf.cwd = ".";
+    if (!leaf.cwd && !leaf.browser && !leaf.files && !leaf.review && !leaf.notes) leaf.cwd = ".";
     for (const k of ["cwd", "files", "review", "file"]) if (typeof leaf[k] === "string" && !/^[/~]/.test(leaf[k])) leaf[k] = path.posix.join(base, leaf[k]);
   });
   return copy;

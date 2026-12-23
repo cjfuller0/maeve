@@ -50,6 +50,7 @@ function buildMenu(run, own) {
         item("Open Browser", "open-browser"),
         item("Review Changes", "review-changes"),
         item("Files", "open-files"),
+        item("Notes", "notes"),
         item("Save Layout…", "save-layout"),
         { type: "separator" },
         item("Rename Workspace…", "rename-workspace"),

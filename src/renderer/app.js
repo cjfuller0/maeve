@@ -8,6 +8,7 @@ import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
 import { shortcuts, readKeyList, pressed, IN_BROWSER } from "../shared/keys.js";
+import { readHighlights } from "../shared/highlights.js";
 import { NAMES as COLOURS, readColour, readFolderColours } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
@@ -44,7 +45,7 @@ const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed
 function savedWs(ws) {
   const d = {
     name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
-    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}),
+    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}),
   };
   if (ws.children.length) d.children = ws.children.map(savedWs);
   if (ws.collapsed) d.collapsed = true;
@@ -59,6 +60,7 @@ class App {
     document.body.classList.add(mac ? "mac" : "linux");
     this.settingsState = await api.settings();
     this.settings = this.settingsState.values;
+    this.highlights = readHighlights(this.settings.highlights).rules || [];
     this.font = this.fontFromSettings();
     this.fontScale = 1;
     this.groups = [new Group(null)];
@@ -143,7 +145,7 @@ class App {
     this.$notes = el("div.notes-panel", { role: "dialog", "aria-label": "Notifications" });
     this.alerts = new AlertsPanel(this, this.$notes);
     this.$preview = el("div.preview");
-    document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack), this.$notes, this.$preview);
+    document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack, this.$foot = el("div.foot", { hidden: true })), this.$notes, this.$preview);
 
     this.$list.addEventListener("scroll", () => this.drawMinis(), { passive: true });
     this.$list.addEventListener("mouseleave", () => this.hidePreview());
@@ -323,6 +325,8 @@ class App {
           ws.about = String(wd.about || "");
           ws.pinned = !!wd.pinned;
           ws.muted = !!wd.muted;
+          ws.notes = String(wd.notes || "");
+          ws.panes.find((p) => p.kind === "notes")?.show();
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
         }
@@ -914,7 +918,7 @@ class App {
     }
     for (const ws of this.allWs()) {
       ws.ports = [...new Map(ws.panes.flatMap((p) => p.ports || []).map((x) => [x.port, x])).values()].sort((a, b) => a.port - b.port);
-      const g = (ws.focused || ws.panes[0])?.git;
+      const g = ws.focused?.git || ws.panes.find((p) => p.git)?.git;
       ws.branch = g?.branch || null;
       ws.pr = g?.pr || null;
       ws.ci = g?.ci || null;
@@ -1000,6 +1004,7 @@ class App {
       "new-group": () => this.newGroup({ withWs: ws }),
       "command-palette": () => this.palette.open(),
       "review-changes": () => this.reviewChanges(),
+      notes: () => this.openNotes(),
       "new-worktree": () => this.newWorktree(),
       "new-tab": () => ws?.newTab(),
       "next-tab": () => ws?.stepTab(1),
@@ -1157,6 +1162,10 @@ class App {
     this.settingsState = st;
     this.settings = st.values;
     if (same(old, this.settings)) return;
+    if (old.highlights !== this.settings.highlights) {
+      this.highlights = readHighlights(this.settings.highlights).rules || [];
+      for (const p of this.panesById.values()) p.paint?.();
+    }
     this.applyChrome();
     this.font = this.fontFromSettings();
     const px = Math.round(this.font.size * this.fontScale * 10) / 10;
@@ -1259,6 +1268,41 @@ class App {
     const has = ws.panes.find((p) => p.kind === "review");
     if (has) return this.focusPane(has);
     ws.split("h", { review: ws.focused.cwd() });
+  }
+
+  /** The workspace's notes, beside its terminals. */
+  openNotes(ws = this.cur) {
+    if (!ws) return;
+    const has = ws.panes.find((p) => p.kind === "notes");
+    if (has) return this.focusPane(has);
+    ws.split("h", { notes: true });
+  }
+
+  /** The bar at the foot of the window. */
+  drawFoot() {
+    const on = this.settings["status-bar"];
+    if (this.$foot.hidden === on) {
+      this.$foot.hidden = !on;
+      for (const p of this.cur?.panes || []) p.refit();
+    }
+    if (!on) return;
+    const ws = this.cur;
+    const p = ws?.focused;
+    const cwd = p?.cwd() || "";
+    if (this.settings["status-command"] && !ws?.ssh && Date.now() - (this.footAt || 0) > (cwd === this.footCwd ? 5000 : 500)) {
+      this.footAt = Date.now();
+      this.footCwd = cwd;
+      api.statusCommand(cwd).then((text) => { this.footText = text; });
+    }
+    const last = p?.marks?.all.findLast((m) => m.output);
+    const parts = [
+      ws?.ssh ? `on ${ws.ssh}` : null, cwd.replace(this.env.home, "~"), ws?.branch ? `⎇ ${ws.branch}` : null, ws?.pr || null,
+      last ? (last.end ? (last.code === null ? null : last.code ? `✗ exit ${last.code}` : "✓") : "running") : null,
+    ].filter(Boolean);
+    const seen = JSON.stringify([parts, this.settings["status-command"] ? this.footText : ""]);
+    if (seen === this.footSeen) return;
+    this.footSeen = seen;
+    this.$foot.replaceChildren(...parts.map((text) => el("span", { text })), el("span.foot-own", { text: (this.settings["status-command"] && this.footText) || "" }));
   }
 
   async openWorktree(branch, cwd, opts) {
@@ -1527,6 +1571,7 @@ class App {
     const unread = new Set([...this.notes.filter((n) => !n.read && !n.pane.asking), ...this.alerts.asking()]).size;
     this.$bellCount.textContent = unread ? String(unread) : "";
     api.badge(unread);
+    this.drawFoot();
     this.$title.textContent = this.cur ? this.cur.displayName() : "";
     document.title = this.cur ? `${this.cur.displayName()} — Maeve` : "Maeve";
     for (const ws of this.allWs()) this.refreshProgressClass(ws);

@@ -35,7 +35,10 @@ function show({ title, text, ok = "OK", secret = false, input = false, placehold
         keydown: (e) => {
           e.stopPropagation();
           if (e.key === "Escape") done(null);
-          else if (e.key === "Enter" && e.target === field) accept();
+          else if (e.key === "Enter" && e.target === field && !e.isComposing) {
+            e.preventDefault(); // or it presses the button that has the focus next
+            accept();
+          }
           else if (e.key === "Tab") {
             const all = [...box.querySelectorAll("input, button")];
             const i = all.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);

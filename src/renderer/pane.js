@@ -6,13 +6,15 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { el, newId } from "./util.js";
+import { GROUP_COLORS, el, newId } from "./util.js";
 import { panesIn } from "./workspace.js";
 import { acceptDrops, pasteImage } from "./drop.js";
 import { pressed, optionIsAlt } from "../shared/keys.js";
 import { agentActivity } from "../shared/activity.js";
 import { readQuestion } from "../shared/question.js";
 import { Marks } from "../shared/marks.js";
+import { matches } from "../shared/highlights.js";
+import { ImageAddon } from "@xterm/addon-image";
 
 const api = window.maeve;
 
@@ -99,6 +101,9 @@ export class Pane {
       app.refreshSoon();
     });
     this.marks = new Marks(this.term);
+    if (app.settings["inline-images"]) this.term.loadAddon(new ImageAddon({ storageLimit: 64, showPlaceholder: false }));
+    this.painted = new Map(); // line -> {text, all: [decoration]}
+    this.term.onRender(() => this.paintSoon());
     // whether the theme is dark: asked with CSI ? 996 n, or told on each change (mode 2031)
     const csi = (final, fn) => this.term.parser.registerCsiHandler({ prefix: "?", final }, (params) => fn(params.flat()));
     csi("n", ([what]) => what === 996 && (this.sayScheme(), true));
@@ -322,6 +327,45 @@ export class Pane {
   /** Whether a full-screen program (vim, less, htop) is in it. */
   get fullScreen() {
     return this.term.buffer.active.type === "alternate";
+  }
+
+  paintSoon() {
+    if (this.painting || !(this.app.highlights.length || this.painted.size)) return;
+    this.painting = setTimeout(() => { this.painting = 0; this.paint(); }, 80);
+  }
+
+  /** Colour what the highlights setting says, in the lines that show. */
+  paint() {
+    const buf = this.term.buffer.active;
+    const rules = buf.type === "normal" ? this.app.highlights : [];
+    const old = this.painted;
+    this.painted = new Map();
+    for (let y = buf.viewportY; rules.length && y < buf.viewportY + this.term.rows; y++) {
+      const line = buf.getLine(y);
+      const text = line?.translateToString(true);
+      if (!text) continue;
+      const had = old.get(y);
+      if (had && had.text === text && had.rules === rules) {
+        this.painted.set(y, had);
+        old.delete(y);
+        continue;
+      }
+      const all = matches(rules, text).flatMap(([at, n, color]) => {
+        const marker = this.term.registerMarker(y - buf.baseY - buf.cursorY);
+        const cell = (i) => { // of a letter: wide ones before it take two
+          let x = 0;
+          for (let k = 0; k < i && x < line.length; x++) k += line.getCell(x).getChars().length || (line.getCell(x).getWidth() ? 1 : 0);
+          return x;
+        };
+        const x = cell(at);
+        const hex = GROUP_COLORS[color] || color;
+        const d = marker && this.term.registerDecoration({ marker, x, width: Math.max(1, cell(at + n) - x), foregroundColor: hex, layer: "top" });
+        if (!d) marker?.dispose();
+        return d ? [{ dispose: () => { d.dispose(); marker.dispose(); } }] : [];
+      });
+      if (all.length) this.painted.set(y, { text, rules, all });
+    }
+    for (const { all } of old.values()) for (const d of all) d.dispose();
   }
 
   sayScheme() {
