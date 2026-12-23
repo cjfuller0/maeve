@@ -344,6 +344,7 @@ function wirePtys() {
   ptys.on("started", (id, info) => send("pty:started", id, info));
   ptys.on("failed", (id, message) => send("pty:data", id, `\r\nmaeve: ${message}\r\n`));
   ptys.on("exit", (id) => !quitting && send("pty:exit", id));
+  ptys.on("guest", (id, cols, rows) => send("pty:guest", id, cols, rows));
   remotes.on("data", (id, data, replay) => send("pty:data", id, data, replay));
   remotes.on("started", (id, info) => send("pty:started", id, info));
   remotes.on("exit", (id) => !quitting && send("pty:exit", id));

@@ -52,6 +52,7 @@ export function findPane(app, ref) {
 const describe = (p) => ({
   pane: p.id, workspace: p.ws.displayName(), group: p.ws.group.name, cwd: p.cwd(), agent: p.vendors[0] || null, command: p.kind || p.fg || null,
   ...(p.kind === "browser" ? { url: p.url, title: p.title } : {}),
+  title: p.title || "", ws: p.ws.id, tab: p.ws.tabs.indexOf(p.ws.tabOf(p)), cols: p.term?.cols || 0, rows: p.term?.rows || 0, guestOk: !p.kind && !p.ws.ssh,
   state: paneState(p), status: Object.values(p.status)[0]?.value || null,
   question: p.asking && { text: p.asking.question?.text || p.asking.text, options: p.asking.question?.options.map((o) => o.label) || [] }, focused: p.ws.app.cur === p.ws && p.ws.focused === p,
 });
@@ -91,6 +92,7 @@ const COMMANDS = {
     if (!p.term) throw new Error(`that is a ${p.kind} pane, not a terminal${p.kind === "browser" ? " (see: maeve browser)" : ""}`);
     p.sentAt = Date.now();
     if (m.keys) for (const k of m.keys.map(keyBytes)) p.input(k);
+    if (m.raw) p.input(m.raw);
     if (m.text) p.term.paste(m.text);
     if (m.enter) {
       await sleep(150); // agents take an Enter that comes with a paste as part of it
@@ -151,6 +153,34 @@ const COMMANDS = {
     const r = await page.drive(m.op, args, m.timeout);
     if (r.error) throw new Error(r.error);
     return { text: r.ok ?? "" };
+  },
+
+  /** Change a pane's place or size: zoom, swap, move, resize, title. */
+  pane(app, m) {
+    const p = findPane(app, m.pane);
+    const { ws } = p;
+    if (m.op === "zoom") ws.zoom(p);
+    else if (m.op === "title") p.name = m.name || null;
+    else if (m.op === "swap") {
+      const q = findPane(app, m.with);
+      if (q.ws !== ws) throw new Error("they are in different workspaces: use maeve move");
+      ws.swap(p, q);
+    } else if (m.op === "move") {
+      const at = m.to ? findPane(app, m.to) : null;
+      (at?.ws || ws).movePane(p, { at, dir: m.down ? "v" : "h" });
+    } else if (m.op === "resize") {
+      const d = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[m.way];
+      if (!d) throw new Error("which way? left, right, up or down");
+      ws.resize(p, ...d, (m.by || 5) / 100);
+    } else if (m.op === "size") ws.setShare(p, m.width, m.height);
+    app.refreshSoon();
+    return {};
+  },
+
+  layout(app, m) {
+    const { ws } = findPane(app, m.pane);
+    ws.arrange(m.how, m.ratio);
+    return {};
   },
 
   focus(app, m) {

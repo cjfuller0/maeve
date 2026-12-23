@@ -14,13 +14,14 @@ import { readQuestion } from "../shared/question.js";
 const api = window.maeve;
 
 export class Pane {
-  constructor(ws, { id, cwd, run, claude, status }, app) {
+  constructor(ws, { id, cwd, run, claude, status, name }, app) {
     this.ws = ws;
     this.app = app;
     this.id = /^[0-9a-f]{12}$/.test(id || "") ? id : newId();
     this.startCwd = cwd || (ws.ssh ? "~" : app.env.home);
     this.curCwd = this.startCwd;
     this.run = run || null;
+    this.name = name || null;
     this.claude = claude || null; // Claude Code session id, for restore
     this.status = {}; // key -> {value, icon, color, priority, owner}
     this.osc = null; // {state, pct} from OSC 9;4
@@ -142,6 +143,7 @@ export class Pane {
 
   refit() {
     if (!this.opened || !this.host.offsetWidth || !this.host.offsetHeight) return;
+    if (this.away) return; // `maeve attach` elsewhere sets the size for now
     const before = `${this.term.cols}x${this.term.rows}`;
     try {
       this.fit.fit();
@@ -152,6 +154,20 @@ export class Pane {
       this.sentSize = true;
       api.resize(this.id, this.term.cols, this.term.rows);
     }
+  }
+
+  /** Someone uses this terminal with `maeve attach`, at that size; 0: not any more. */
+  guest(cols, rows) {
+    this.away = cols > 0;
+    this.$away?.remove();
+    this.$away = null;
+    if (!this.away) {
+      this.sentSize = false;
+      return this.refit();
+    }
+    this.term.resize(cols, rows);
+    this.$away = el("div.away-note", { text: `Also open elsewhere, at ${cols}×${rows}` });
+    this.el.append(this.$away);
   }
 
   applySettings(px) {

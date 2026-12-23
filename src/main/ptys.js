@@ -119,7 +119,8 @@ class Ptys extends EventEmitter {
     else if (m.ev === "started") {
       if (p) p.pid = m.pid;
       this.emit("started", m.id, { pid: m.pid, resumed: !!m.resumed });
-    } else if (m.ev === "exit") {
+    } else if (m.ev === "guest") this.emit("guest", m.id, m.cols, m.rows);
+    else if (m.ev === "exit") {
       this.panes.delete(m.id);
       this.emit("exit", m.id);
     } else if (m.ev === "failed") {

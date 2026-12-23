@@ -27,6 +27,11 @@ const USAGE = `usage:
   maeve focus PANE / maeve close PANE
   maeve tab [--background] [CMD]        a tab in this workspace; prints its pane id
   maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
+  maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
+  maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
+  maeve layout tiled|main-vertical|...  arrange this tab's panes
+  maeve zoom [PANE] | swap PANE PANE | resize [PANE] left|right|up|down [PERCENT]
+  maeve move PANE [--beside PANE] [--down]
   maeve toggle                          show Maeve, or hide it (for a desktop shortcut)
   maeve ssh [USER@]HOST [CMD]           a workspace on a server; what runs there survives a lost connection
   maeve browser open URL [--new] [--focus]
@@ -453,6 +458,99 @@ async function main(argv) {
       const { state } = await ask({ cmd, pane: a._[0], text: a.for, timeout: parseFloat(a.timeout) || 600, closed: rest.includes("--closed"), now: rest.includes("--now") });
       console.log(state);
       process.exitCode = { timeout: 1, "needs-input": 3, closed: a.for ? 4 : 0 }[state] || 0;
+      return;
+    }
+    case "attach": {
+      const { keepers, attach } = require("./attach");
+      const ks = await keepers(path.join(path.dirname(defaultSocket()), "terminals"));
+      const there = new Map(ks.flatMap((k) => k.panes.map((p) => [p.id, { k, ...p }])));
+      // Maeve knows more about them, when it is running
+      const known = await ask({ cmd: "list" }).catch(() => []);
+      const rows = [...there.values()].map((p) => {
+        const x = known.find((y) => y.pane === p.id);
+        return { id: p.id, k: p.k, label: x ? [x.workspace, x.agent || x.command || "-", x.state] : [p.title || path.basename(p.cwd || ""), "-", ""], cwd: (x?.cwd || p.cwd || "").replace(os.homedir(), "~") };
+      }).filter((r) => r.id !== surface);
+      if (!rows.length) throw new Error("no terminals are running");
+      let hit;
+      if (rest[0]) {
+        const hits = rows.filter((r) => r.id.startsWith(rest[0]) || r.label[0].toLowerCase() === rest[0].toLowerCase());
+        if (hits.length !== 1) throw new Error(hits.length ? `several terminals match "${rest[0]}": use an id` : `no terminal "${rest[0]}" (see: maeve attach)`);
+        [hit] = hits;
+      } else {
+        rows.forEach((r, i) => console.log(`${String(i + 1).padStart(3)}  ${r.id.slice(0, 6)}  ${r.label[0].slice(0, 28).padEnd(28)}  ${r.label[1].slice(0, 16).padEnd(16)}  ${r.label[2].padEnd(11)}  ${r.cwd}`));
+        if (!process.stdin.isTTY) return ks.forEach((k) => k.c.destroy());
+        const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout });
+        const n = await new Promise((r) => rl.question("Which one? (Ctrl+] leaves it again) ", r));
+        rl.close();
+        hit = rows[n - 1];
+        if (!hit) return ks.forEach((k) => k.c.destroy());
+      }
+      if (!process.stdin.isTTY) throw new Error("maeve attach needs a terminal");
+      if (process.env.MAEVE_SURFACE === hit.id) throw new Error("that is this terminal");
+      ks.forEach((k) => k !== hit.k && k.c.destroy());
+      console.log(`[${await attach(hit.k, hit.id)}]`);
+      return;
+    }
+    case "teams": {
+      // Claude Code's agent teams, with teammates as splits
+      needSurface();
+      const { num } = require("./tmux");
+      const dir = fs.mkdtempSync(path.join(path.dirname(defaultSocket()), "teams-"));
+      const q = (x) => `'${x.replace(/'/g, `'\\''`)}'`;
+      fs.writeFileSync(path.join(dir, "tmux"), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 MAEVE_TMUX_DIR=${q(dir)} exec ${q(process.execPath)} ${q(__filename)} tmux "$@"\n`, { mode: 0o755 });
+      const env = { ...process.env, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1", TMUX: `${defaultSocket()},${process.pid},0`, TMUX_PANE: `%${num(surface)}`, PATH: `${dir}:${process.env.PATH}` };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const child = require("child_process").spawn("claude", ["--teammate-mode", "tmux", ...rest], { stdio: "inherit", env });
+      for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
+      process.exitCode = await new Promise((r) => {
+        child.on("error", () => { console.error("maeve: claude is not installed"); r(127); });
+        child.on("exit", (code, sig) => r(sig ? 1 : code));
+      });
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    }
+    case "tmux": {
+      if (process.env.MAEVE_TMUX_LOG) fs.appendFileSync(process.env.MAEVE_TMUX_LOG, `${JSON.stringify(rest)}\n`);
+      // -L and -S name another server: that is for the real tmux. Unless it is this one
+      if (rest[0] === "-S" && rest[1] === defaultSocket()) rest.splice(0, 2);
+      if (/^-[LSf]/.test(rest[0] || "")) {
+        const PATH = process.env.PATH.split(":").filter((d) => d !== process.env.MAEVE_TMUX_DIR).join(":");
+        const r = require("child_process").spawnSync("tmux", rest, { stdio: "inherit", env: { ...process.env, PATH, TMUX: "" } });
+        process.exitCode = r.status ?? 127;
+        return;
+      }
+      const out = await require("./tmux").run(rest, { ask, me: /^%\d+$/.test(process.env.TMUX_PANE || "") ? require("./tmux").hex(process.env.TMUX_PANE.slice(1)) : surface });
+      if (out) console.log(out);
+      return;
+    }
+    case "layout": {
+      needSurface();
+      if (!rest[0]) throw new Error("usage: maeve layout tiled | even-horizontal | even-vertical | main-horizontal | main-vertical");
+      await ask({ cmd, pane: surface, how: rest[0] });
+      return;
+    }
+    case "zoom":
+    case "swap":
+    case "move":
+    case "resize": {
+      // maeve zoom [PANE] | swap PANE PANE | move PANE [--beside PANE] [--down] | resize [PANE] left|right|up|down [PERCENT]
+      const m = { cmd: "pane", op: cmd };
+      const words = rest.filter((x) => !x.startsWith("--"));
+      if (cmd === "resize") {
+        if (/^\d+$/.test(words[words.length - 1] || "") && words.length > 1) m.by = +words.pop();
+        m.way = words.pop();
+      }
+      if (cmd === "move") {
+        const { opts, run } = beforeCommand(rest.slice(1), ["beside"], ["down"]);
+        if (run || !rest[0]) throw new Error("usage: maeve move PANE [--beside PANE] [--down]   (without --beside: to a tab of its own)");
+        Object.assign(m, { to: opts.beside, down: opts.down });
+        words.length = 1;
+      }
+      if (cmd === "swap" && words.length !== 2) throw new Error("usage: maeve swap PANE PANE");
+      if (cmd === "swap") m.with = words[1];
+      m.pane = words[0] || surface;
+      if (!m.pane) needSurface();
+      await ask(m);
       return;
     }
     case "toggle":

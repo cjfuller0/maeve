@@ -131,6 +131,19 @@ export class BrowserPane {
     this.body.append(this.view);
   }
 
+  /** The pane went to another tab or workspace; a page can't, without loading again. */
+  moved() {
+    this.ro.disconnect();
+    this.view.setAttribute("src", this.url);
+    this.view.remove();
+    this.body = this.el.closest(".tab-body");
+    this.body.classList.add("has-browser");
+    this.ws.el.classList.add("has-browser");
+    this.body.append(this.view);
+    this.ro.observe(this.$slot);
+    this.ro.observe(this.body);
+  }
+
   /** Lay the page over its place in the pane. */
   refit() {
     if (!this.opened) return;

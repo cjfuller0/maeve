@@ -101,7 +101,7 @@ export class Workspace {
     const p = t.focused;
     // shells set user@host:dir as the title: the same in every tab
     const title = /^\S+@[\w.-]+:/.test(p.title) ? "" : p.title;
-    return t.name || title || p.fg || basename(p.cwd());
+    return t.name || p.name || title || p.fg || basename(p.cwd());
   }
 
   /** The row of tabs, there once there are two. */
@@ -137,7 +137,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, status: node?.status }, this.app);
+    const p = node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -178,6 +178,7 @@ export class Workspace {
       if (n.split) return { split: n.split, ratio: Math.round(n.ratio * 1000) / 1000, a: ser(n.a), b: ser(n.b) };
       if (n.pane.serialize) return n.pane.serialize();
       const leaf = { cwd: n.pane.cwd(), id: n.pane.id };
+      if (n.pane.name) leaf.name = n.pane.name;
       if (n.pane.claude) leaf.claude = n.pane.claude;
       if (Object.keys(n.pane.status).length) leaf.status = n.pane.status;
       return leaf;
@@ -199,6 +200,23 @@ export class Workspace {
   }
 
   // ---- splits
+  /** Split pane p's place in two, the other half for node. */
+  _insert(p, node, dir, first = false) {
+    const found = this._find(p);
+    if (this.zoomed) this.zoom(null);
+    const tab = this.tabOf(p);
+    const oldEl = nodeEl(found.node);
+    const n = { split: dir, ratio: 0.5, a: first ? node : { pane: p }, b: first ? { pane: p } : node };
+    const holder = oldEl.parentNode;
+    const next = oldEl.nextSibling;
+    this._mountSplit(n);
+    if (found.parent) found.parent[found.side] = n;
+    else tab.root = n;
+    holder.insertBefore(n.el, next);
+    if (found.parent) applyRatio(found.parent);
+    return n;
+  }
+
   split(dir, { from, cwd, run, url, review, focus = true } = {}) {
     const p = from || this.focused || this.panes[this.panes.length - 1];
     const found = this._find(p);
@@ -206,14 +224,7 @@ export class Workspace {
     const fresh = review ? new ReviewPane(this, { dir: review }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
     this.panes.push(fresh);
     this.app.registerPane(fresh);
-    const oldEl = nodeEl(found.node);
-    const n = { split: dir, ratio: 0.5, a: { pane: p }, b: { pane: fresh } };
-    const holder = oldEl.parentNode;
-    const next = oldEl.nextSibling;
-    this._mountSplit(n);
-    if (found.parent) found.parent[found.side] = n;
-    else this.tabOf(p).root = n;
-    holder.insertBefore(n.el, next);
+    this._insert(p, { pane: fresh }, dir);
     fresh.attach();
     requestAnimationFrame(() => {
       p.refit();
@@ -225,24 +236,22 @@ export class Workspace {
     return fresh;
   }
 
-  /** The pane's shell exited: drop it, collapsing its split. */
-  closePane(p) {
+  /** Take a pane out of its tree, giving its space to its neighbour. "tab" or "workspace"
+   * says that it was the last one there, and that is gone too. */
+  _remove(p) {
     const found = this._find(p);
-    if (!found) return;
+    if (!found) return null;
     const tab = this.tabOf(p);
+    if (this.zoomed) this.zoom(null);
     this.panes = this.panes.filter((x) => x !== p);
-    this.app.forgetPane(p);
     if (!found.parent) {
-      p.dispose();
-      if (this.tabs.length === 1) return this.app.removeWorkspace(this);
+      if (this.tabs.length === 1) return "workspace";
       const i = this.tabs.indexOf(tab);
       this.tabs.splice(i, 1);
       tab.el.remove();
       if (this.tab === tab) this.showTab(this.tabs[Math.min(i, this.tabs.length - 1)]);
       this.drawTabs();
-      this.app.refreshSoon();
-      this.app.saveSoon();
-      return;
+      return "tab";
     }
     const sibling = found.side === "a" ? found.parent.b : found.parent.a;
     const up = this._parentOf(found.parent, tab.root);
@@ -257,13 +266,140 @@ export class Workspace {
       tab.root = sibling;
       sibEl.style.flex = "";
     }
-    p.dispose();
     tab.focused = panesIn(tab.root).pop();
     requestAnimationFrame(() => {
       for (const x of panesIn(tab.root)) x.refit();
       if (this.app.cur === this && this.tab === tab) tab.focused?.focus();
     });
+    return "pane";
+  }
+
+  /** The pane's shell exited: drop it, collapsing its split. */
+  closePane(p) {
+    const was = this._remove(p);
+    if (!was) return;
+    this.app.forgetPane(p);
+    p.dispose();
+    if (was === "workspace") return this.app.removeWorkspace(this);
     this.app.refreshSoon();
+    this.app.saveSoon();
+  }
+
+  /** Put a pane, wherever it is, beside `at` in this workspace (dir h or v, first: before
+   * it), or without `at` in a tab of its own. What runs in it doesn't notice. */
+  movePane(p, { at = null, dir = "h", first = false } = {}) {
+    const from = p.ws;
+    if (p === at || (!at && from === this && panesIn(this.tabOf(p).root).length === 1)) return;
+    if (p.ws.ssh !== this.ssh) throw new Error("a pane can't move to another computer");
+    const was = from._remove(p);
+    p.ws = this;
+    this.panes.push(p);
+    p.el.style.flex = "";
+    if (at) this._insert(at, { pane: p }, dir, first);
+    else {
+      const t = { root: { pane: p }, el: el("div.tab-body"), focused: p, name: null };
+      t.el.append(p.el);
+      this.tabs.push(t);
+      this.el.append(t.el);
+      this.showTab(t);
+    }
+    p.moved?.();
+    if (was === "workspace") this.app.removeWorkspace(from);
+    this.app.focusPane(p);
+    requestAnimationFrame(() => this.panes.forEach((x) => x.refit()));
+    this.app.saveSoon();
+  }
+
+  /** Two panes trade places. */
+  swap(p, q) {
+    const a = this._find(p);
+    const b = this._find(q);
+    if (!a || !b || p === q) return;
+    const mark = el("div");
+    p.el.replaceWith(mark);
+    q.el.replaceWith(p.el);
+    mark.replaceWith(q.el);
+    a.node.pane = q;
+    b.node.pane = p;
+    for (const f of [a, b]) {
+      if (f.parent) applyRatio(f.parent);
+      else nodeEl(f.node).style.flex = "";
+    }
+    this.panes.forEach((x) => x.refit());
+    p.focus();
+    this.app.saveSoon();
+  }
+
+  /** Show one pane over the others in its tab; again, or null, puts it back. */
+  zoom(p) {
+    const on = p && this.zoomed !== p ? p : null;
+    this.zoomed?.el.classList.remove("zoomed");
+    this.zoomed = on;
+    on?.el.classList.add("zoomed");
+    this.el.classList.toggle("zooming", !!on);
+    requestAnimationFrame(() => this.panes.forEach((x) => x.refit()));
+    this.app.refreshSoon();
+  }
+
+  /** Move the divider nearest to the pane that way, by a share of its split. */
+  resize(p, dx, dy, by = 0.04) {
+    const want = dx ? "h" : "v";
+    for (let f = this._find(p); f?.parent; f = { ...this._parentOf(f.parent, this.tabOf(p).root), node: f.parent }) {
+      if (f.parent.split !== want) continue;
+      f.parent.ratio = clamp(f.parent.ratio + (dx + dy) * by);
+      applyRatio(f.parent);
+      this.app.saveSoon();
+      return;
+    }
+  }
+
+  /** Give a pane a share (0 to 1) of the split it is in. */
+  setShare(p, width, height) {
+    for (const [want, share] of [["h", width], ["v", height]]) {
+      if (!share) continue;
+      for (let f = this._find(p); f?.parent; f = { ...this._parentOf(f.parent, this.tabOf(p).root), node: f.parent }) {
+        if (f.parent.split !== want) continue;
+        f.parent.ratio = clamp(f.side === "a" ? share : 1 - share);
+        applyRatio(f.parent);
+        break;
+      }
+    }
+  }
+
+  /** Lay the shown tab's panes out anew. main-*: the first pane large, with `ratio`. */
+  arrange(how, ratio = 0.5) {
+    const all = panesIn(this.root);
+    if (all.length < 2) return;
+    const chain = (list, split) => {
+      if (list.length === 1) return list[0];
+      return { split, ratio: 1 / list.length, a: list[0], b: chain(list.slice(1), split) };
+    };
+    const leaves = all.map((pane) => ({ pane }));
+    let tree;
+    if (how === "main-vertical") tree = { split: "h", ratio, a: leaves[0], b: chain(leaves.slice(1), "v") };
+    else if (how === "main-horizontal") tree = { split: "v", ratio, a: leaves[0], b: chain(leaves.slice(1), "h") };
+    else if (how === "even-horizontal") tree = chain(leaves, "h");
+    else if (how === "even-vertical") tree = chain(leaves, "v");
+    else if (how === "tiled") {
+      const cols = Math.ceil(Math.sqrt(all.length));
+      const rows = [];
+      for (let i = 0; i < leaves.length; i += cols) rows.push(chain(leaves.slice(i, i + cols), "h"));
+      tree = chain(rows, "v");
+    } else throw new Error(`no layout is called "${how}" (try: tiled, even-horizontal, even-vertical, main-horizontal, main-vertical)`);
+    this.zoom(null);
+    const mount = (n) => {
+      if (!n.split) return;
+      n.ratio = clamp(n.ratio);
+      mount(n.a);
+      mount(n.b);
+      this._mountSplit(n);
+    };
+    mount(tree);
+    this.tab.root = tree;
+    tree.el.style.flex = "";
+    this.tab.el.querySelector(":scope > .split")?.remove();
+    this.tab.el.prepend(tree.el);
+    requestAnimationFrame(() => all.forEach((x) => x.refit()));
     this.app.saveSoon();
   }
 

@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld("maeve", {
   setWindowBg: (color) => ipcRenderer.send("theme:bg", color),
   onData: on("pty:data"),
   onExit: on("pty:exit"),
+  onGuest: on("pty:guest"),
   onStarted: on("pty:started"),
   onRequest: on("sock:request"),
   reply: (n, result) => ipcRenderer.send("sock:reply", n, result),

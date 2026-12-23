@@ -42,9 +42,10 @@ const identity = () => {
 };
 const born = identity();
 
+/** A guest (`maeve attach`) only hears about the terminal it is on. */
 function tell(msg, only) {
   const line = `${JSON.stringify(msg)}\n`;
-  for (const c of only ? [only] : clients) c.write(line);
+  for (const c of only ? [only] : clients) if (only || !c.guest || c.guest === msg.id) c.write(line);
 }
 
 function spawn({ id, file, args, cwd, env, cols, rows, run }, client) {
@@ -101,21 +102,37 @@ function spawn({ id, file, args, cwd, env, cols, rows, run }, client) {
 }
 
 /** Hand a terminal over: its screen, scrollback and modes, then whatever comes after. */
-function attach({ id, cols, rows }, client) {
+function attach({ id, cols, rows, guest }, client) {
   const p = panes.get(id);
   if (!p) return tell({ ev: "exit", id }, client);
+  if (guest) client.guest = id;
   p.flush();
-  if (p.held) return; // already on its way
+  if (p.held) return setTimeout(attach, 20, { id, cols, rows, guest }, client); // already on its way
   p.held = [];
   // the callback runs once everything so far is on the screen; later output waits in held
   p.term.write("", () => {
-    resize(p, cols, rows);
+    fit(p, cols, rows, client);
     const title = p.title ? `\x1b]2;${p.title.replace(/[\x00-\x1f\x7f]/g, "")}\x07` : "";
     tell({ ev: "started", id, pid: p.proc.pid, resumed: true }, client);
     tell({ ev: "data", id, data: p.ser.serialize({ scrollback: SCROLLBACK }) + title + p.held.join("") }, client);
+    if (p.held.length) for (const c of clients) if (c !== client && (!c.guest || c.guest === id)) tell({ ev: "data", id, data: p.held.join("") }, c);
     p.held = null;
     p.attached = true;
   });
+}
+
+/** A guest's window sets the size while it is there; Maeve's is back when it leaves. */
+function fit(p, cols, rows, client) {
+  if (!client.guest) p.own = [cols, rows];
+  if (client.guest || ![...clients].some((c) => c.guest === p.id)) resize(p, cols, rows);
+  if (client.guest) for (const c of clients) if (!c.guest) tell({ ev: "guest", id: p.id, cols, rows }, c);
+}
+
+function guestLeft(id) {
+  const p = panes.get(id);
+  if (!p || [...clients].some((c) => c.guest === id)) return;
+  if (p.own) resize(p, ...p.own);
+  for (const c of clients) if (!c.guest) tell({ ev: "guest", id, cols: 0, rows: 0 }, c);
 }
 
 function resize(p, cols, rows) {
@@ -144,7 +161,7 @@ const OPS = {
   spawn,
   attach,
   write: ({ id, data }) => panes.get(id)?.proc.write(data),
-  resize: ({ id, cols, rows }) => panes.has(id) && resize(panes.get(id), cols, rows),
+  resize: ({ id, cols, rows }, c) => panes.has(id) && fit(panes.get(id), cols, rows, c),
   hangup: ({ id }, c) => (panes.has(id) ? hangup(panes.get(id)) : tell({ ev: "exit", id }, c)),
   stop: () => {
     for (const p of panes.values()) hangup(p);
@@ -171,6 +188,7 @@ const server = net.createServer((c) => {
   c.on("error", () => {});
   c.on("close", () => {
     clients.delete(c);
+    if (c.guest) guestLeft(c.guest);
     if (!clients.size) for (const p of panes.values()) p.attached = false;
     leaveIfIdle();
   });

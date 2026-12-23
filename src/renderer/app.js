@@ -181,6 +181,7 @@ class App {
       this.panesById.get(id)?.started(info);
       this.refreshSoon();
     });
+    api.onGuest((id, cols, rows) => this.panesById.get(id)?.guest(cols, rows));
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
     api.onSystem((data) => this.system.update(data));
