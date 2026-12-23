@@ -50,7 +50,9 @@ export class UsagePanel {
     const known = shown.filter((v) => d.vendors[v]);
     const unknown = shown.filter((v) => !d.vendors[v]);
     const total = known.reduce((s, v) => s + d.vendors[v].total, 0);
-    const share = (v) => (total ? d.vendors[v].total / total : 0);
+    // null when one vendor has all the tokens: "100%" next to "0%" says nothing
+    const share = known.some((v) => total && d.vendors[v].total === total) ? null
+      : (v) => (total ? d.vendors[v].total / total : 0);
     root.append(el("div.usage-head",
       el("span.usage-title", { text: "Usage" }),
       el("span.usage-periods", { role: "group", "aria-label": "Period" }, Object.keys(PERIOD_WORDS).map((p) => el(`button${p === d.period ? ".on" : ""}`, {
@@ -68,7 +70,7 @@ export class UsagePanel {
     if (this.table && known.length) root.append(this.renderTable(known, share, total));
     else if (known.length) {
       const used = known.filter((v) => d.vendors[v].total > 0);
-      if (used.length) root.append(this.renderChart(used), this.renderShare(used, share));
+      if (used.length) root.append(this.renderChart(used), ...(share ? [this.renderShare(used, share)] : []));
       else root.append(el("div.usage-empty", { text: d.loading ? "Reading the agents' logs…" : `No tokens in the last ${PERIOD_WORDS[d.period]}` }));
       root.append(this.renderLegend(known, share));
     }
@@ -140,7 +142,7 @@ export class UsagePanel {
       vendorIcon(v, 12),
       el("span.usage-name", { text: VENDORS[v].label }),
       el("span.usage-total", { text: fmtTokens(u.total) }),
-      el("span.usage-pct", { text: pct(share(v)) })));
+      share ? el("span.usage-pct", { text: pct(share(v)) }) : null));
       if (u.limits?.windows?.length) box.append(this.renderLimits(v, u.limits));
     }
     return box;
@@ -165,19 +167,19 @@ export class UsagePanel {
   renderTable(vendors, share, total) {
     const d = this.data;
     const t = el("table.usage-table", { title: "Tokens are input + cache writes + output" },
-      el("tr", ["Agent", "Share", "Tokens", "Sessions"].map((h) => el("th", { text: h }))));
+      el("tr", ["Agent", ...(share ? ["Share"] : []), "Tokens", "Sessions"].map((h) => el("th", { text: h }))));
     for (const v of vendors) {
       const u = d.vendors[v];
       t.append(el("tr",
         el("td", vendorIcon(v, 11), " ", VENDORS[v].label),
-        el("td", { text: pct(share(v)) }),
+        share ? el("td", { text: pct(share(v)) }) : null,
         el("td", { text: fmtTokens(u.total), title: u.total.toLocaleString() }),
         el("td", { text: String(u.sessions) })));
       const lim = (u.limits?.windows || []).map((w) => `${w.label} ${Math.round(w.pct)}%`).join(", ");
-      if (lim) t.append(el("tr.usage-lim", el("td", { colspan: "4", text: `Limits used: ${lim}` })));
+      if (lim) t.append(el("tr.usage-lim", el("td", { colspan: share ? "4" : "3", text: `Limits used: ${lim}` })));
     }
     if (vendors.length > 1) {
-      t.append(el("tr.usage-sum", el("td", { text: "Total" }), el("td"), el("td", { text: fmtTokens(total), title: total.toLocaleString() }),
+      t.append(el("tr.usage-sum", el("td", { text: "Total" }), share ? el("td") : null, el("td", { text: fmtTokens(total), title: total.toLocaleString() }),
         el("td", { text: String(vendors.reduce((s, v) => s + d.vendors[v].sessions, 0)) })));
     }
     return t;

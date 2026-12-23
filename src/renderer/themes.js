@@ -145,6 +145,37 @@ export function findTheme(name) {
   return Object.keys(GHOSTTY).find((n) => n.toLowerCase() === key) || null;
 }
 
+const kindOf = (name) => (listThemes().find((t) => t.name === name).dark ? "dark" : "light");
+
+/** What the settings say: {cfg: {match, theme, dark, light}, problems: [message]}. A theme
+ * that doesn't exist, or a light one set as the dark theme, gives way to the default. */
+export function readThemes(values) {
+  const problems = [];
+  const read = (key, fallback, kind) => {
+    const found = findTheme(values[key]);
+    if (!found) problems.push(`${key}: there is no theme called "${values[key]}"`);
+    else if (kind && kindOf(found) !== kind) problems.push(`${key}: ${found} is a ${kindOf(found)} theme`);
+    else return found;
+    return fallback;
+  };
+  const cfg = {
+    match: values["match-system"],
+    theme: read("theme", DEFAULT_DARK),
+    dark: read("dark-theme", DEFAULT_DARK, "dark"),
+    light: read("light-theme", DEFAULT_LIGHT, "light"),
+  };
+  return { cfg, problems };
+}
+
+/** Start or stop matching the system. The theme in use carries over to its own half of
+ * the pair, unless a theme was already picked for that. */
+export function withMatch(cfg, match) {
+  const next = { ...cfg, match };
+  const kind = kindOf(cfg.theme);
+  if (match && !cfg.match && cfg[kind] === (kind === "dark" ? DEFAULT_DARK : DEFAULT_LIGHT)) next[kind] = cfg.theme;
+  return next;
+}
+
 /** The colours for one theme, resolved: {name, dark, fx, term (xterm.js), vars (CSS)}. */
 const resolved = new Map();
 export function getTheme(name) {

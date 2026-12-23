@@ -1,0 +1,49 @@
+// A small dialog that asks for one thing. One at a time; later ones wait.
+import { el } from "./util.js";
+
+let last = Promise.resolve();
+
+/** {title, text, ok, secret, input, suggest} -> what was typed (true without an input), or null. */
+export function ask(opts) {
+  const mine = last.then(() => show(opts));
+  last = mine.catch(() => {});
+  return mine;
+}
+
+function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", suggest = [] }) {
+  return new Promise((resolve) => {
+    const before = document.activeElement;
+    const done = (v) => {
+      back.remove();
+      before?.focus?.();
+      resolve(v);
+    };
+    const field = input || secret ? el("input.dlg-input", {
+      type: secret ? "password" : "text", spellcheck: "false", autocomplete: "off", placeholder, "aria-label": title,
+      ...(suggest.length ? { list: "dlg-suggest" } : {}),
+    }) : null;
+    const accept = () => (field && !secret && !field.value.trim() ? field.focus() : done(field ? field.value : true));
+    const yes = el("button.set-btn.dlg-ok", { text: ok, on: { click: accept } });
+    const box = el("div.dlg", { role: "dialog", "aria-modal": "true", "aria-label": title },
+      el("b", { text: title }), text ? el("div.dlg-text", { text }) : null, field,
+      suggest.length ? el("datalist", { id: "dlg-suggest" }, suggest.map((s) => el("option", { value: s }))) : null,
+      el("div.dlg-foot", el("button.set-btn", { text: "Cancel", on: { click: () => done(null) } }), yes));
+    const back = el("div.dlg-back", {
+      on: {
+        keydown: (e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") done(null);
+          else if (e.key === "Enter" && e.target === field) accept();
+          else if (e.key === "Tab") {
+            const all = [...box.querySelectorAll("input, button")];
+            const i = all.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
+            e.preventDefault();
+            all[(i + all.length) % all.length].focus();
+          }
+        },
+      },
+    }, box);
+    document.body.append(back);
+    (field || yes).focus();
+  });
+}

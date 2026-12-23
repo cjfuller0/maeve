@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
-const { BY_KEY, defaults, check, parse, update, template } = require("../src/shared/settings");
+const { BY_KEY, defaults, check, parse, update, migrate, template } = require("../src/shared/settings");
 const file = require("../src/shared/settings-file");
 
 test("a new file sets nothing, and every setting can be uncommented as it stands", () => {
@@ -44,6 +44,25 @@ test("a change touches only its own line; a reset comments it out", () => {
   assert.equal(parse(t).values["font-size"], 16);
 });
 
+test("an older file's appearance becomes a theme, or matching the system", () => {
+  const old = (mode, dark) => `# mine\n# Follow the system, or always use the light or dark theme (system, light, dark)\n${mode}\n\n`
+    + `# See them all with: maeve theme list\n${dark}\n\n# Used when the appearance is light\n# light-theme = Maeve Light\n\nscrollback = 5  # small\n`;
+  const read = (text) => {
+    const now = migrate(text);
+    assert.equal(migrate(now), now);
+    assert.doesNotMatch(now, /appearance|always use/);
+    assert.match(now, /^# mine\n[\s\S]*\nscrollback = 5 {2}# small\n$/);
+    const { values: v, problems } = parse(now);
+    assert.deepEqual(problems, []);
+    return [v.theme, v["match-system"], v["dark-theme"], v["light-theme"]];
+  };
+  assert.deepEqual(read(old("appearance = system", "dark-theme = Nord")), ["Nord", true, "Nord", "Maeve Light"]);
+  assert.deepEqual(read(old("# appearance = dark", "dark-theme = Nord")), ["Nord", false, "Nord", "Maeve Light"]);
+  assert.deepEqual(read(old("appearance = light", "# dark-theme = Maeve Dark")), ["Maeve Light", false, "Maeve Dark", "Maeve Light"]);
+  assert.equal(migrate("dark-theme = Nord\n"), "dark-theme = Nord\n");
+  assert.equal(migrate(template("x")), template("x"));
+});
+
 test("the file: same place everywhere, created once, symlinks kept", () => {
   assert.equal(file.settingsPath({ XDG_CONFIG_HOME: "/else" }, "/h"), "/h/.config/maeve/maeve.conf");
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-conf-"));
@@ -70,6 +89,7 @@ test("maeve config: path, set, get, reset and a helpful error", () => {
   assert.match(cli(), /Settings file: .*maeve\.conf[\s\S]*dark-theme = Catppuccin Mocha/);
   cli("reset", "dark-theme");
   assert.equal(cli("get", "dark-theme"), "Maeve Dark");
+  assert.throws(() => cli("set", "light-theme", "Nord"), /Nord is a dark theme/);
   assert.throws(() => cli("set", "font", "x"), /did you mean font-family/);
   fs.rmSync(d, { recursive: true });
 });

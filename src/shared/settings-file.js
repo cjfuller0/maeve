@@ -4,7 +4,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { check, parse, update, template } = require("./settings");
+const { check, parse, update, migrate, template } = require("./settings");
 
 function settingsPath(env = process.env, home = os.homedir()) {
   // a separate instance (tests, development) keeps its settings with its state
@@ -23,9 +23,14 @@ function readText(file) {
   }
 }
 
-/** Create the file with every setting explained, if there is none. */
+/** Create the file with every setting explained, if there is none; update an old one. */
 function ensure(file, initial = {}) {
-  if (readText(file) !== null) return;
+  const text = readText(file);
+  if (text !== null) {
+    const now = migrate(text);
+    if (now !== text) fs.writeFileSync(file, now);
+    return;
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     fs.writeFileSync(file, update(template(tilde(file)), initial), { flag: "wx" });
@@ -37,7 +42,7 @@ function ensure(file, initial = {}) {
 /** {values, problems}; an unreadable file gives the defaults and says so. */
 function load(file) {
   try {
-    return parse(readText(file) ?? "");
+    return parse(migrate(readText(file) ?? ""));
   } catch (e) {
     return { ...parse(""), problems: [{ line: 0, message: `could not read the file: ${e.message}` }] };
   }

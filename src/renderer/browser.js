@@ -1,0 +1,188 @@
+// A browser pane: a page beside the terminals. It stands in the split tree like a Pane.
+// The page itself is not inside the pane's element but over it, in the workspace: moving a
+// <webview> in the document would reload it, and splits move their panes about.
+import { el, newId } from "./util.js";
+
+const api = window.maeve;
+
+/** What was typed in the address bar, as a URL: an address, a port, or a search. */
+export function toUrl(text) {
+  const t = text.trim();
+  if (!t) return "about:blank";
+  if (/^:?\d{2,5}(\/\S*)?$/.test(t)) return `http://localhost:${t.replace(/^:/, "")}`;
+  if (/^(https?|file|data|view-source):|^about:blank$/i.test(t)) return t;
+  if (/^\/\S/.test(t)) return `file://${encodeURI(t)}`;
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\])(:\d+)?(\/\S*)?$/i.test(t)) return `http://${t}`;
+  if (/^[^\s/]+\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(t)) return `https://${t}`;
+  return `https://duckduckgo.com/?q=${encodeURIComponent(t)}`;
+}
+
+export class BrowserPane {
+  constructor(ws, { id, url }, app) {
+    Object.assign(this, {
+      kind: "browser", ws, app, id: /^[0-9a-f]{12}$/.test(id || "") ? id : newId(), url: url || "about:blank",
+      status: {}, procs: [], vendors: [], unreadAt: 0, title: "", osc: null, fg: null, asking: null, claude: null, lastOutput: 0,
+    });
+    const btn = (text, title, fn) => el("button.tool.br-btn", { text, title, "aria-label": title, on: { click: fn } });
+    this.$back = btn("‹", "Back", () => this.view.goBack());
+    this.$fwd = btn("›", "Forward", () => this.view.goForward());
+    this.$reload = btn("⟳", "Reload", () => (this.loading ? this.view.stop() : this.view.reload()));
+    this.$url = el("input.br-url", {
+      type: "text", spellcheck: "false", placeholder: "Address, port or search", "aria-label": "Address",
+      on: {
+        focus: () => { this.app.onPaneFocus(this); this.$url.select(); },
+        blur: () => (this.$url.value = this.shownUrl()),
+        keydown: (e) => {
+          if (e.key === "Enter") this.go(this.$url.value);
+          else if (e.key === "Escape") this.view.focus();
+        },
+      },
+    });
+    this.$slot = el("div.br-slot");
+    this.el = el("div.pane.browser",
+      el("div.br-bar", this.$back, this.$fwd, this.$reload, this.$url,
+        btn("↗", "Open in your own browser", () => api.openExternal(this.url)),
+        btn("⚙", "Developer tools", () => this.view.openDevTools()),
+        btn("✕", "Close", () => this.hangup())),
+      this.$slot);
+    this.el.pane = this;
+    this.view = document.createElement("webview");
+    this.view.className = "br-view";
+    this.view.setAttribute("allowpopups", "");
+    this.ready = new Promise((r) => this.view.addEventListener("dom-ready", r, { once: true }));
+    this.wire();
+  }
+
+  wire() {
+    const v = this.view;
+    const at = (name, fn) => v.addEventListener(name, fn);
+    const moved = (e) => {
+      if (e.isMainFrame === false) return;
+      this.url = e.url;
+      this.lastOutput = Date.now();
+      if (document.activeElement !== this.$url) this.$url.value = this.shownUrl();
+      this.$back.disabled = !v.canGoBack();
+      this.$fwd.disabled = !v.canGoForward();
+      this.app.refreshSoon();
+      this.app.saveSoon();
+    };
+    at("did-navigate", moved);
+    at("did-navigate-in-page", moved);
+    at("page-title-updated", (e) => { this.title = e.title; this.lastOutput = Date.now(); this.app.refreshSoon(); });
+    at("did-start-loading", () => this.busy(true));
+    at("did-stop-loading", () => this.busy(false));
+    at("did-fail-load", (e) => {
+      if (!e.isMainFrame || e.errorCode === -3) return;
+      this.url = e.validatedURL;
+      this.$url.value = this.shownUrl();
+      this.fail(`Could not open ${e.validatedURL}`, e.errorDescription);
+    });
+    at("render-process-gone", () => this.fail("This page crashed", ""));
+    at("focus", () => this.app.onPaneFocus(this));
+  }
+
+  shownUrl() {
+    return this.url === "about:blank" ? "" : this.url;
+  }
+
+  busy(on) {
+    this.loading = on;
+    this.$reload.textContent = on ? "✕" : "⟳";
+    this.$reload.title = on ? "Stop" : "Reload";
+    if (on) {
+      this.$slot.replaceChildren();
+      this.view.style.visibility = "";
+    }
+  }
+
+  fail(what, why) {
+    this.view.style.visibility = "hidden";
+    this.$slot.replaceChildren(el("div.br-fail", el("b", { text: what }), why ? el("div", { text: why }) : null,
+      el("button.set-btn", { text: "Try again", on: { click: () => this.go(this.url) } })));
+  }
+
+  async go(text) {
+    const url = toUrl(text);
+    this.url = url;
+    await this.ready;
+    this.view.focus();
+    this.view.loadURL(url).catch(() => {}); // did-fail-load says so
+  }
+
+  attach() {
+    if (this.opened) return;
+    this.opened = true;
+    this.body = this.el.closest(".tab-body");
+    this.body.classList.add("has-browser");
+    this.ws.el.classList.add("has-browser");
+    this.load();
+    this.$url.value = this.shownUrl();
+    this.ro = new ResizeObserver(() => this.refit());
+    this.ro.observe(this.$slot);
+    this.ro.observe(this.body);
+    this.refit();
+  }
+
+  async load() {
+    // in an ssh workspace, pages are fetched by the server
+    const partition = this.ws.ssh ? await api.browseThrough(this.ws.ssh) : "persist:browser";
+    this.view.setAttribute("partition", partition);
+    this.view.setAttribute("src", this.url);
+    this.body.append(this.view);
+  }
+
+  /** Lay the page over its place in the pane. */
+  refit() {
+    if (!this.opened) return;
+    const a = this.body.getBoundingClientRect();
+    const b = this.$slot.getBoundingClientRect();
+    if (!b.width) return;
+    Object.assign(this.view.style, { left: `${b.left - a.left}px`, top: `${b.top - a.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+  }
+
+  focus() {
+    if (this.url === "about:blank") this.$url.focus();
+    else this.view.focus();
+  }
+
+  hasFocus() {
+    return document.activeElement === this.view || document.activeElement === this.$url;
+  }
+
+  cwd() {
+    return this.ws.panes.find((p) => !p.kind)?.cwd() || this.app.env.home;
+  }
+
+  snapshot() {
+    return `${this.title}\n${this.url}`;
+  }
+
+  text() {
+    return this.snapshot();
+  }
+
+  /** Do something in the page, for `maeve browser`. */
+  async drive(op, args, timeout) {
+    await this.ready;
+    return api.driveBrowser(this.view.getWebContentsId(), op, args, timeout);
+  }
+
+  serialize() {
+    return { id: this.id, browser: this.url };
+  }
+
+  hangup() {
+    this.ws.closePane(this);
+  }
+
+  dispose() {
+    this.ro?.disconnect();
+    this.view.remove();
+  }
+
+  // a terminal has these; a page has no use for them
+  applySettings() {}
+  setFontSize() {}
+  started() {}
+  activity() { return null; }
+}

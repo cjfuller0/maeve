@@ -14,6 +14,28 @@ const USAGE = `usage:
   maeve notify [--title T] [BODY]       flag this pane
   maeve new [--name N] [--group G] [--cwd DIR] [CMD...]
                                         open a workspace, optionally running CMD
+                                        (prints its pane; --background leaves you where you are)
+  maeve split [right|down] [--pane PANE] [--cwd DIR] [--focus] [CMD...]
+                                        split a pane, and print the new one
+  maeve list [--json]                   every pane: its id, state, agent, workspace, directory
+  maeve send PANE TEXT                  type TEXT there and press Enter (--no-enter: don't)
+  maeve key PANE KEY...                 press keys: enter, escape, up, ctrl-c, ...
+  maeve read PANE [--lines N|--all]     its screen, with N lines of scrollback or all of it
+  maeve wait PANE [--timeout SECONDS]   until it is idle, or needs input (exit code 3)
+  maeve wait PANE --for TEXT [--now] | --closed
+                                        until TEXT appears (--now: or is there), or it closes
+  maeve focus PANE / maeve close PANE
+  maeve tab [--background] [CMD]        a tab in this workspace; prints its pane id
+  maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
+  maeve toggle                          show Maeve, or hide it (for a desktop shortcut)
+  maeve ssh [USER@]HOST [CMD]           a workspace on a server; what runs there survives a lost connection
+  maeve browser open URL [--new] [--focus]
+                                        a page beside this terminal (URL can be a port); then, in it:
+  maeve browser snapshot                the page as text, with refs (e1, e2...) for click and fill
+  maeve browser click REF | fill REF TEXT | press KEY...    (REF: or a CSS selector)
+  maeve browser goto URL | back | forward | reload | url | text | wait [TEXT]
+  maeve browser eval JS | console | screenshot [FILE] [--full] | cdp METHOD [JSON]
+                                        (maeve browser PANE ... for another pane's page)
   maeve rename NAME                     rename this workspace
   maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
   maeve clear-status KEY
@@ -22,10 +44,10 @@ const USAGE = `usage:
   maeve clear-log
   maeve theme                           open the theme picker
   maeve theme list [--dark|--light]     list themes
-  maeve theme set NAME                  use NAME (for the appearance on screen now)
+  maeve theme set NAME                  use NAME, and stop matching the system
   maeve theme set --dark NAME --light NAME
-                                        set the themes for dark and light
-  maeve theme appearance system|light|dark
+                                        match the system, with these themes
+  maeve theme match on|off              match the system's dark or light mode
   maeve config                          where the settings file is, and what you changed
   maeve config edit                     open it in $EDITOR
   maeve config list                     every setting and its value
@@ -51,6 +73,54 @@ function send(msgs, sock) {
     c.on("error", reject);
     c.on("connect", () => c.end(msgs.map((m) => JSON.stringify(m) + "\n").join(""), resolve));
   });
+}
+
+/** Send one message and get its answer; an error there is an error here. */
+function ask(msg) {
+  return new Promise((resolve, reject) => {
+    const c = net.createConnection({ path: defaultSocket(), allowHalfOpen: true });
+    let buf = "";
+    c.setEncoding("utf8");
+    c.on("error", reject);
+    c.on("connect", () => c.end(`${JSON.stringify({ ...msg, reply: true })}\n`));
+    c.on("data", (d) => (buf += d));
+    c.on("end", () => {
+      if (!buf) return reject(new Error("Maeve didn't answer: is it older than the maeve command?"));
+      const r = JSON.parse(buf);
+      if (r.error) reject(new Error(r.error));
+      else resolve(r.ok);
+    });
+  });
+}
+
+/** Options, then a command: everything after the first word that isn't one is the command.
+ * One word is taken as shell code; several are quoted as they came. */
+function beforeCommand(args, names, flags) {
+  const opts = {};
+  let i = 0;
+  for (; /^--./.test(args[i] || ""); i++) {
+    const name = args[i].slice(2);
+    if (flags.includes(name)) opts[name] = true;
+    else if (names.includes(name) && i + 1 < args.length) opts[name] = args[++i];
+    else throw new Error(`unknown option --${name}`);
+  }
+  if (args[i] === "--") i++;
+  const words = args.slice(i);
+  const quote = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
+  return { opts, run: (words.length === 1 ? words[0] : words.map(quote).join(" ")).trim() || null };
+}
+
+/** Maeve is closed but its terminals aren't: leave a hook's news for when it opens. */
+function keepForLater(msgs, sock, e) {
+  if (e.code !== "ENOENT" && e.code !== "ECONNREFUSED") return;
+  try {
+    const file = path.join(path.dirname(sock || defaultSocket()), "missed.jsonl");
+    if (fs.existsSync(file) && fs.statSync(file).size > 1 << 20) return;
+    const t = Date.now();
+    fs.appendFileSync(file, `${JSON.stringify(msgs.map((m) => ({ ...m, missed: t })))}\n`, { mode: 0o600 });
+  } catch {
+    /* best effort */
+  }
 }
 
 function readStdin() {
@@ -120,11 +190,15 @@ function themeNames() {
 }
 
 /** A theme's exact name, or an error that suggests near matches. */
-function checkTheme(name, all) {
+function checkTheme(name, all, kind) {
   if (!all.length) return name; // can't tell: the app checks it
   const key = String(name).toLowerCase();
   const hit = all.find((t) => t.name.toLowerCase() === key);
-  if (hit) return hit.name;
+  if (hit) {
+    const is = hit.dark ? "dark" : "light";
+    if (kind && kind !== is) throw new Error(`${hit.name} is a ${is} theme; this needs a ${kind} one (see: maeve theme list --${kind})`);
+    return hit.name;
+  }
   const near = all.filter((t) => t.name.toLowerCase().includes(key)).slice(0, 8).map((t) => t.name);
   throw new Error(`no theme called "${name}"${near.length ? `; did you mean: ${near.join(", ")}` : ""}`);
 }
@@ -142,6 +216,11 @@ async function config([sub, ...args]) {
   const warn = (problems) => {
     for (const p of problems) console.error(`${where}${p.line ? `:${p.line}` : ""}: ${p.message}`);
   };
+  if (sub === "keys") {
+    const { COMMANDS, shortcuts } = require("../shared/keys");
+    const now = shortcuts(process.platform === "darwin", settingsFile.load(file).values.shortcuts);
+    return console.log(Object.keys(COMMANDS).map((c) => `${c.padEnd(22)} ${now[c] || "none"}`).join("\n"));
+  }
   switch (sub) {
     case undefined: {
       settingsFile.ensure(file);
@@ -169,7 +248,8 @@ async function config([sub, ...args]) {
       const key = keyArg();
       if (args.length < 2) throw new Error("usage: maeve config set KEY VALUE");
       let value = args.slice(1).join(" ");
-      if (settings.BY_KEY.get(key).type === "theme") value = checkTheme(value, themeNames());
+      const { type, kind } = settings.BY_KEY.get(key);
+      if (type === "theme") value = checkTheme(value, themeNames(), kind);
       settingsFile.change(file, { [key]: value });
       return console.log(`${key} = ${settings.format(settingsFile.load(file).values[key])}  (saved in ${where})`);
     }
@@ -194,6 +274,14 @@ async function config([sub, ...args]) {
   }
 }
 
+/** The start of an agent's last message, without the Markdown, for a notification. */
+function firstWords(text, max = 280) {
+  if (typeof text !== "string") return "";
+  const s = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/^#+\s*|^\s*[-*]\s+/gm, "").replace(/\*\*|`/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max).replace(/\s+\S*$/, "")}…` : s;
+}
+
 /** Map a Claude Code hook event to sidebar messages. */
 function claudeMessages(ev, surface) {
   const name = ev.hook_event_name;
@@ -213,7 +301,7 @@ function claudeMessages(ev, surface) {
     case "SessionStart":
       return [status("Ready", "blue"), ...sess];
     case "Stop":
-      return [status("Ready", "blue"), note("Finished, ready for more"), ...sess];
+      return [status("Ready", "blue"), note(firstWords(ev.last_assistant_message) || "Finished, ready for more"), ...sess];
     case "Notification": {
       const msg = ev.message || "Needs your attention";
       if (ev.notification_type === "idle_prompt" || /waiting for your input/i.test(msg)) {
@@ -261,7 +349,7 @@ async function main(argv) {
     }
     if (cmd === "claude-hook") {
       const msgs = surface ? claudeMessages(ev, surface) : [];
-      if (msgs.length) await send(msgs, a.socket).catch(() => {});
+      if (msgs.length) await send(msgs, a.socket).catch((e) => keepForLater(msgs, a.socket, e));
       return;
     }
     if (ev.rate_limits) {
@@ -317,17 +405,116 @@ async function main(argv) {
       return send([{ cmd, surface, level: a.level || "info", source: a.source || "", message: a._.join(" ") }]);
     }
     case "new": {
-      // options come before the command; everything after the first word is the command
-      const opts = [];
-      let i = 0;
-      while (i < rest.length && /^--(name|group|cwd)$/.test(rest[i])) opts.push(rest[i++], rest[i++]);
-      if (rest[i] === "--") i++;
-      const a = parse(opts, ["name", "group", "cwd"]);
-      const words = rest.slice(i);
-      const quote = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
-      const run = words.length === 1 ? words[0] : words.map(quote).join(" ");
-      return send([{ cmd, from: process.env.MAEVE_SURFACE || undefined, name: a.name, group: a.group, cwd: path.resolve(a.cwd || process.cwd()), run: run.trim() }]);
+      const { opts, run } = beforeCommand(rest, ["name", "group", "cwd"], ["background"]);
+      const r = await ask({
+        cmd, from: process.env.MAEVE_SURFACE || undefined, name: opts.name, group: opts.group, cwd: path.resolve(opts.cwd || process.cwd()), run,
+        background: opts.background,
+      });
+      return console.log(r.pane);
     }
+    case "split": {
+      const dir = ["right", "down"].includes(rest[0]) ? rest.shift() : "right";
+      const { opts, run } = beforeCommand(rest, ["pane", "cwd"], ["focus"]);
+      if (!opts.pane) needSurface();
+      const r = await ask({ cmd, pane: opts.pane || surface, down: dir === "down", cwd: opts.cwd && path.resolve(opts.cwd), run, focus: opts.focus });
+      return console.log(r.pane);
+    }
+    case "list": {
+      const panes = await ask({ cmd });
+      if (rest.includes("--json")) return console.log(JSON.stringify(panes, null, 2));
+      const rows = panes.map((p) => [p.focused ? "*" : p.pane === surface ? "." : " ", p.pane, p.state, p.agent || p.command || "-", p.workspace, p.cwd.replace(os.homedir(), "~")]);
+      const wide = rows[0].map((_, i) => Math.min(30, Math.max(...rows.map((r) => r[i].length))));
+      return console.log(rows.map((r) => r.map((x, i) => (i === r.length - 1 ? x : x.slice(0, 30).padEnd(wide[i]))).join("  ")).join("\n"));
+    }
+    case "send": {
+      const [pane, ...words] = rest;
+      const enter = words[0] !== "--no-enter";
+      if (!enter) words.shift();
+      if (words[0] === "--") words.shift();
+      const text = words.length ? words.join(" ") : (await readStdin()).replace(/\n+$/, "");
+      if (!pane || !text) throw new Error("usage: maeve send PANE [--no-enter] TEXT   (or TEXT on stdin)");
+      await ask({ cmd, pane, text, enter });
+      return;
+    }
+    case "key": {
+      const [pane, ...keys] = rest;
+      if (!keys.length) throw new Error("usage: maeve key PANE KEY...   (enter, escape, up, ctrl-c, ...)");
+      await ask({ cmd: "send", pane, keys });
+      return;
+    }
+    case "read": {
+      const a = parse(rest.filter((x) => x !== "--all"), ["lines"]);
+      const r = await ask({ cmd, pane: a._[0], all: rest.includes("--all"), lines: parseInt(a.lines, 10) || 0 });
+      return console.log(r.text);
+    }
+    case "wait": {
+      const flags = ["--closed", "--now"];
+      const a = parse(rest.filter((x) => !flags.includes(x)), ["for", "timeout"]);
+      const { state } = await ask({ cmd, pane: a._[0], text: a.for, timeout: parseFloat(a.timeout) || 600, closed: rest.includes("--closed"), now: rest.includes("--now") });
+      console.log(state);
+      process.exitCode = { timeout: 1, "needs-input": 3, closed: a.for ? 4 : 0 }[state] || 0;
+      return;
+    }
+    case "toggle":
+      return send([{ cmd }]);
+    case "worktree": {
+      // maeve worktree BRANCH [COMMAND]: a workspace on a branch in a folder of its own
+      const [branch, ...more] = rest;
+      if (!branch || branch.startsWith("-")) throw new Error("usage: maeve worktree BRANCH [--background] [COMMAND]");
+      const { opts, run } = beforeCommand(more, ["cwd"], ["background"]);
+      const r = await ask({ cmd, branch, run, cwd: path.resolve(opts.cwd || process.cwd()), from: surface || undefined, background: opts.background });
+      console.error(r.path);
+      return console.log(r.pane);
+    }
+    case "tab": {
+      const { opts, run } = beforeCommand(rest, ["pane", "cwd"], ["background"]);
+      if (!opts.pane) needSurface();
+      const r = await ask({ cmd, pane: opts.pane || surface, cwd: opts.cwd && path.resolve(opts.cwd), run, background: opts.background });
+      return console.log(r.pane);
+    }
+    case "askpass": {
+      const r = await ask({ cmd, prompt: rest[0] });
+      if (r.text === null) process.exitCode = 1;
+      else console.log(r.text);
+      return;
+    }
+    case "ssh": {
+      // maeve ssh HOST [--name N] [--background] [COMMAND]
+      const [host, ...more] = rest;
+      if (!host || host.startsWith("-")) throw new Error("usage: maeve ssh [USER@]HOST [COMMAND]");
+      const { opts, run } = beforeCommand(more, ["name", "group", "cwd"], ["background"]);
+      return console.log((await ask({ cmd: "new", ssh: host, ...opts, run })).pane);
+    }
+    case "browser": {
+      // maeve browser [PANE] OP ARGS: without a pane, the page beside this terminal
+      const flags = { "--new": "fresh", "--focus": "focus" };
+      const m = { cmd, pane: surface };
+      const words = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--") { words.push(...rest.slice(i + 1)); break; }
+        if (words.length < 2 && flags[rest[i]]) m[flags[rest[i]]] = true;
+        else if (words.length < 3 && rest[i] === "--timeout") m.timeout = parseFloat(rest[++i]);
+        else words.push(rest[i]);
+      }
+      if (/^[0-9a-f]{4,12}$/.test(words[0] || "") && words.length > 1) m.pane = words.shift();
+      const [op, ...args] = words;
+      if (!op) throw new Error("usage: maeve browser open URL (then: snapshot, click, fill, ...; see maeve help)");
+      if (!m.pane) needSurface();
+      if (op === "eval" && !args.length) args.push(await readStdin());
+      if (op === "screenshot") {
+        const full = args.indexOf("--full");
+        if (full >= 0) args.splice(full, 1);
+        args[0] = path.resolve(args[0] || `screenshot-${Date.now()}.png`);
+        if (full >= 0) args[1] = "full";
+      }
+      const r = await ask({ ...m, op, args });
+      if (r.pane || r.text) console.log(r.pane || r.text);
+      return;
+    }
+    case "focus":
+    case "close":
+      await ask({ cmd, pane: rest[0] });
+      return;
     case "config":
     case "settings":
       return config(rest);
@@ -349,14 +536,14 @@ async function main(argv) {
         const all = themeNames();
         const msg = { cmd: "theme", action: "set" };
         if (a._.length) msg.name = checkTheme(a._.join(" "), all);
-        if (a.dark) msg.dark = checkTheme(a.dark, all);
-        if (a.light) msg.light = checkTheme(a.light, all);
-        if (!msg.name && !msg.dark && !msg.light) throw new Error("usage: maeve theme set NAME | --dark NAME --light NAME");
+        if (a.dark) msg.dark = checkTheme(a.dark, all, "dark");
+        if (a.light) msg.light = checkTheme(a.light, all, "light");
+        if (msg.name ? msg.dark || msg.light : !msg.dark && !msg.light) throw new Error("usage: maeve theme set NAME | --dark NAME --light NAME");
         return send([msg]);
       }
-      if (sub === "appearance") {
-        if (!["system", "light", "dark"].includes(args[0])) throw new Error("usage: maeve theme appearance system|light|dark");
-        return send([{ cmd: "theme", action: "set", appearance: args[0] }]);
+      if (sub === "match") {
+        if (!["on", "off"].includes(args[0])) throw new Error("usage: maeve theme match on|off");
+        return send([{ cmd: "theme", action: "set", match: args[0] === "on" }]);
       }
       throw new Error(`unknown theme command "${sub}"`);
     }
@@ -374,4 +561,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { claudeMessages, parse, defaultSocket, themeNames, checkTheme };
+module.exports = { claudeMessages, firstWords, parse, defaultSocket, themeNames, checkTheme };

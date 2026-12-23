@@ -12,8 +12,34 @@ export function shellWord(p) {
   return p.replace(/[^\p{L}\p{N}\p{M}_@%+=:,./-]/gu, "\\$&");
 }
 
+/** Files' paths as typed words. For a terminal on a server they are copied there first. */
+async function words(paths, pane, app) {
+  if (!pane.ws.ssh) return paths.map((p) => `${shellWord(p)} `).join("");
+  pane.el.classList.add("uploading");
+  try {
+    const out = [];
+    for (const p of paths) {
+      const r = await api.upload(pane.id, p);
+      if (r.error) app.notify(pane, "", `Could not copy ${p.split("/").pop()}: ${r.error}`);
+      else out.push(`${shellWord(r.ok)} `);
+    }
+    return out.join("");
+  } finally {
+    pane.el.classList.remove("uploading");
+  }
+}
+
+/** Paste the picture on the clipboard as a file on the pane's server; false if there is none. */
+export async function pasteImage(pane, app) {
+  const file = await api.clipboardImage();
+  if (!file) return false;
+  const text = await words([file], pane, app);
+  if (text) pane.term.paste(text);
+  return true;
+}
+
 /** What to paste for a drop: file paths, or else the dragged link or text. */
-async function droppedText(dt) {
+async function droppedText(dt, pane, app) {
   // read it all before the first await: the browser empties it afterwards
   const files = [...dt.files];
   const uris = dt.getData("text/uri-list").split(/\r?\n/).filter((u) => u && !u.startsWith("#"));
@@ -22,10 +48,10 @@ async function droppedText(dt) {
     const paths = await Promise.all(files.map(async (f) => api.pathOf(f)
       // a picture dragged out of a web page has no file yet: save it to one
       || api.saveDrop(f.name, new Uint8Array(await f.arrayBuffer()))));
-    return paths.filter(Boolean).map((p) => `${shellWord(p)} `).join("");
+    return words(paths.filter(Boolean), pane, app);
   }
   if (uris.length && uris.every((u) => u.startsWith("file://"))) {
-    return uris.map((u) => `${shellWord(decodeURIComponent(new URL(u).pathname))} `).join("");
+    return words(uris.map((u) => decodeURIComponent(new URL(u).pathname)), pane, app);
   }
   return text || uris.join(" ");
 }
@@ -52,7 +78,7 @@ export function acceptDrops(pane, app) {
   });
   on("drop", async (e) => {
     mark(false);
-    const text = await droppedText(e.dataTransfer).catch((err) => console.error("maeve: drop:", err));
+    const text = await droppedText(e.dataTransfer, pane, app).catch((err) => console.error("maeve: drop:", err));
     if (!text) return;
     app.focusPane(pane);
     pane.term.paste(text);

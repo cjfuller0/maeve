@@ -33,7 +33,8 @@ test("a child process is found with its folder and listening port", async () => 
 async function messages(args, { input = "", env = {} } = {}) {
   const sock = path.join(temp(), "s");
   let got = "";
-  const server = net.createServer((c) => c.on("data", (d) => (got += d)));
+  const server = net.createServer({ allowHalfOpen: true }, (c) => c.on("data", (d) => (got += d))
+    .on("end", () => c.end(got.includes('"reply":true') ? '{"ok":{"pane":"bbbbbbbbbbbb"}}' : "")));
   await new Promise((r) => server.listen(sock, r));
   try {
     await new Promise((resolve, reject) => {
@@ -57,6 +58,9 @@ test("the maeve command sends what was asked", async () => {
   assert.deepEqual([n.name, n.cwd, n.from], ["x", "/tmp", surface]);
   const [status] = await messages(["claude-hook"], { input: '{"hook_event_name":"Stop"}' });
   assert.equal(status.value, "Ready");
+  const said = "## Done\n\nI fixed **`a.js`**; see [the PR](http://x).\n```js\ncode\n```\n- all tests pass";
+  const done = await messages(["claude-hook"], { input: JSON.stringify({ hook_event_name: "Stop", last_assistant_message: said }) });
+  assert.equal(done[1].body, "Done I fixed a.js; see the PR. all tests pass");
   assert.deepEqual(await messages(["claude-hook"], { input: "not json" }), []);
 });
 

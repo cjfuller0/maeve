@@ -33,6 +33,7 @@ function save(file, data) {
 function withRestoreCommands(data, opts) {
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
+    if (node.tabs) return node.tabs.forEach((t) => walk(t.layout));
     if (node.split) {
       walk(node.a);
       walk(node.b);
@@ -44,7 +45,7 @@ function withRestoreCommands(data, opts) {
   };
   const each = (list) => {
     for (const ws of list || []) {
-      walk(ws.layout);
+      if (!ws.ssh) walk(ws.layout);
       each(ws.children); // child workspaces, as in a tree-style sidebar
     }
   };
@@ -52,4 +53,28 @@ function withRestoreCommands(data, opts) {
   return data;
 }
 
-module.exports = { load, save, legacyPath, withRestoreCommands };
+/** Running terminals ({id, cwd}) that no pane in the saved session has. */
+function unclaimed(data, running) {
+  const ids = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.tabs) node.tabs.forEach((t) => walk(t.layout));
+    else if (node.split) [node.a, node.b].forEach(walk);
+    else ids.add(node.id);
+  };
+  const each = (list) => (list || []).forEach((ws) => { walk(ws.layout); each(ws.children); });
+  for (const g of data?.groups || []) each(g.workspaces);
+  return running.filter((p) => !ids.has(p.id));
+}
+
+/** The session with a workspace for each terminal found running without one. */
+function withRecovered(data, lost) {
+  if (!lost.length) return data;
+  const out = data || { version: 1, groups: [] };
+  let g = out.groups.find((x) => x.name == null);
+  if (!g) out.groups.unshift(g = { name: null, workspaces: [] });
+  for (const { id, cwd } of lost) (g.workspaces ||= []).push({ name: null, layout: { id, cwd } });
+  return out;
+}
+
+module.exports = { load, save, legacyPath, withRestoreCommands, unclaimed, withRecovered };

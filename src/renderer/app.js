@@ -7,10 +7,18 @@ import { UsagePanel } from "./usage.js";
 import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
+import { shortcuts } from "../shared/keys.js";
+import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
-import { getTheme, findTheme, DEFAULT_DARK, DEFAULT_LIGHT } from "./themes.js";
+import { getTheme, findTheme, readThemes, withMatch } from "./themes.js";
 import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
+import { answer } from "./control.js";
+import { ask } from "./dialog.js";
+import { pasteImage } from "./drop.js";
+import { Mini, miniHeight } from "./mini.js";
+import { Palette } from "./palette.js";
+import { AlertsPanel } from "./alerts.js";
 import { SettingsPanel } from "./settings-panel.js";
 import { same } from "../shared/settings.js";
 
@@ -41,9 +49,11 @@ class App {
     this.quitting = false;
     this.winFocused = document.hasFocus();
     this.panesById = new Map();
+    this.links = new Map(); // ssh host -> its connection's state
     this.dragWs = null;
     this.editing = null;
 
+    this.applyChrome();
     this.buildChrome();
     this.system = new SystemPanel(this.$system);
     this.$system.hidden = !this.settings["show-system"];
@@ -62,6 +72,7 @@ class App {
     } else if (this.env.openCwd) {
       this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0], root: true });
     }
+    api.restored();
     setInterval(() => this.save(), 30_000);
     setInterval(() => this.refresh(), 1000);
   }
@@ -78,6 +89,7 @@ class App {
     this.$bell = el("button.tool.bell", { title: `Notifications (${k("⌘⇧I", "Ctrl+Shift+I")})`, on: { click: () => this.toggleNotes() } },
       svgIcon("bell"), this.$bellCount);
     this.picker = new ThemePicker(this);
+    this.palette = new Palette(this);
     this.settingsPanel = new SettingsPanel(this);
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
@@ -98,13 +110,17 @@ class App {
       el("div.tools",
         btn("split-right", `Split right (${k("⌘D", "Ctrl+Shift+D")})`, () => this.cur?.split("h")),
         btn("split-down", `Split down (${k("⌘⇧D", "Ctrl+Shift+E")})`, () => this.cur?.split("v")),
+        btn("globe", `Browser (${k("⌘⇧L", "Ctrl+Shift+L")})`, () => this.openBrowser()),
+        btn("diff", "Review changes", () => this.reviewChanges()),
         btn("palette", `Themes (${k("⌘⇧K", "Ctrl+Shift+K")})`, () => this.picker.open()),
         btn("gear", `Settings (${k("⌘,", "Ctrl+Shift+,")})`, () => this.settingsPanel.open()),
         this.$bell));
-    this.$notes = el("div.notes-panel");
+    this.$notes = el("div.notes-panel", { role: "dialog", "aria-label": "Notifications" });
+    this.alerts = new AlertsPanel(this, this.$notes);
     this.$preview = el("div.preview");
     document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack), this.$notes, this.$preview);
 
+    this.$list.addEventListener("scroll", () => this.drawMinis(), { passive: true });
     this.$list.addEventListener("mouseleave", () => this.hidePreview());
     this.$list.addEventListener("dragover", (e) => {
       if (this.dragWs && e.target === this.$list) e.preventDefault();
@@ -118,7 +134,7 @@ class App {
     this.$resizer.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.$resizer.setPointerCapture(e.pointerId);
-      const move = (ev) => this.setSidebarWidth(ev.clientX);
+      const move = (ev) => this.setSidebarWidth(document.body.classList.contains("side-right") ? innerWidth - ev.clientX : ev.clientX);
       const up = () => {
         this.$resizer.removeEventListener("pointermove", move);
         this.$resizer.removeEventListener("pointerup", up);
@@ -128,7 +144,7 @@ class App {
       this.$resizer.addEventListener("pointerup", up);
     });
     document.addEventListener("pointerdown", (e) => {
-      if (!this.$notes.contains(e.target) && !this.$bell.contains(e.target)) this.$notes.classList.remove("open");
+      if (!this.$notes.contains(e.target) && !this.$bell.contains(e.target)) this.alerts.close();
     });
   }
 
@@ -146,10 +162,24 @@ class App {
   // ------------------------------------------------------------ wiring
   wire() {
     ignoreOtherDrops(this);
-    api.onData((id, data) => this.panesById.get(id)?.term.write(data));
+    api.onData((id, data, replay) => this.panesById.get(id)?.output(data, replay));
+    api.onRemote((host, state) => {
+      this.links.set(host, state);
+      for (const ws of this.allWs()) if (ws.ssh === host) for (const p of ws.panes) p.remoteState?.(state);
+      this.refreshSoon();
+    });
+    window.addEventListener("online", () => api.remoteRetry());
+    api.onRequest(async (n, msg) => {
+      api.reply(n, await answer(this, msg));
+      this.refresh();
+    });
     api.onExit((id) => {
       const p = this.panesById.get(id);
       if (p && !this.quitting) p.ws.closePane(p);
+    });
+    api.onStarted((id, info) => {
+      this.panesById.get(id)?.started(info);
+      this.refreshSoon();
     });
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
@@ -195,7 +225,7 @@ class App {
       groups: this.groups.map((g) => ({
         name: g.name, color: g.color, collapsed: g.collapsed,
         workspaces: g.workspaces.map(function ser(ws) {
-          const d = { name: ws.name, layout: ws.serialize() };
+          const d = { name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}) };
           if (ws.children.length) d.children = ws.children.map(ser);
           if (ws.collapsed) d.collapsed = true;
           return d;
@@ -227,7 +257,7 @@ class App {
       const load = (wd, parent) => {
         let ws = null;
         try {
-          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name }), g, { parent });
+          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh }), g, { parent });
           ws.collapsed = !!wd.collapsed;
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
@@ -303,13 +333,17 @@ class App {
   /** A new workspace. With parent: the last child of parent (opened from it, like a
    * link opened from a tab). Otherwise next to the current one, unless group or root
    * says to start at the top level of a group. */
-  newWorkspace({ cwd, group, name, run, parent = null, root = false } = {}) {
-    if (cwd == null) {
+  newWorkspace({ cwd, group, name, run, ssh, url, parent = null, root = false, select = true } = {}) {
+    if (cwd == null && !ssh && parent?.ssh) {
+      ssh = parent.ssh;
+      cwd = parent.focused?.cwd();
+    }
+    if (cwd == null && !ssh) {
       // a child always starts where its parent is
       const from = parent || (this.settings["new-workspace-directory"] === "current" ? this.cur : null);
-      cwd = from?.focused?.cwd() || this.env.home;
+      cwd = (!from?.ssh && from?.focused?.cwd()) || this.env.home;
     }
-    const ws = new Workspace(this, { cwd, name, run });
+    const ws = new Workspace(this, { cwd, name, run, ssh, url });
     const cur = this.cur;
     if (parent) {
       parent.collapsed = false;
@@ -320,7 +354,11 @@ class App {
       group = group || this.groups[0];
       this.addWs(ws, group, { after: cur && !cur.parent && cur.group === group ? cur : null });
     }
-    this.select(ws);
+    if (select) this.select(ws);
+    else {
+      this.mountWs(ws);
+      this.refresh();
+    }
     this.saveSoon();
     return ws;
   }
@@ -559,16 +597,17 @@ class App {
   }
 
   // ------------------------------------------------------------ notifications
-  notify(pane, title, body) {
+  /** missed: when it happened, if that was while Maeve was closed. */
+  notify(pane, title, body, missed = 0) {
     const ws = pane.ws;
     ws.note = body;
-    const seeing = this.winFocused && this.cur === ws && pane.hasFocus();
+    const seeing = !missed && this.winFocused && this.cur === ws && pane.hasFocus();
     if (!seeing) {
-      pane.unreadAt = Date.now();
+      pane.unreadAt = missed || Date.now();
       pane.el.classList.add("unread");
       this.notes.unshift({ pane, title, body, t: pane.unreadAt, read: false });
       this.notes.length = Math.min(this.notes.length, 200);
-      if (!this.winFocused) api.notify({ title: title || ws.displayName(), body: `${ws.displayName()}: ${body}`, paneId: pane.id });
+      if (!this.winFocused && !missed) api.notify({ title: title || ws.displayName(), body: `${ws.displayName()}: ${body}`, paneId: pane.id });
     }
     this.refresh();
   }
@@ -601,27 +640,13 @@ class App {
   }
 
   toggleNotes() {
-    const open = !this.$notes.classList.contains("open");
-    this.$notes.classList.toggle("open", open);
-    if (open) this.picker.close(true);
-    if (open) this.fillNotes();
-  }
-
-  fillNotes() {
-    const head = el("div.notes-head",
-      el("span", { text: "Notifications" }),
-      el("button.link", { text: "Mark all read", on: { click: () => { this.notes.forEach((n) => !n.read && this.markRead(n.pane)); this.fillNotes(); } } }),
-      el("button.link", { text: "Clear", on: { click: () => { this.notes = []; this.refresh(); this.fillNotes(); } } }));
-    const list = el("div.notes-list");
-    if (!this.notes.length) list.append(el("div.notes-empty", { text: "Nothing yet. Agents that need you show up here." }));
-    for (const n of this.notes.slice(0, 60)) {
-      list.append(el("button.note", {
-        on: { click: () => { this.$notes.classList.remove("open"); this.focusPane(n.pane); } },
-      },
-      el("div.note-meta", { text: `${n.read ? "" : "● "}${n.pane.ws.displayName()}${n.title ? ` · ${n.title}` : ""} · ${ago(n.t)}` }),
-      el(`div.note-body${n.read ? "" : ".unread"}`, { text: n.body })));
+    if (this.alerts.isOpen) {
+      this.alerts.close();
+      this.refocus();
+      return;
     }
-    this.$notes.replaceChildren(head, list);
+    this.picker.close(true);
+    this.alerts.open();
   }
 
   // ------------------------------------------------------------ messages from the socket
@@ -639,7 +664,7 @@ class App {
     const p = this.paneOf(msg);
     switch (msg.cmd) {
       case "notify":
-        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""));
+        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""), msg.missed);
         break;
       case "claude-session":
         if (p) this.claudeSession(p, msg);
@@ -650,13 +675,6 @@ class App {
           this.saveSoon();
         }
         break;
-      case "new": {
-        // run from inside a workspace: the new one is its child (unless a group is named)
-        const from = !msg.group && this.panesById.get(msg.from)?.ws;
-        if (from) this.newWorkspace({ cwd: msg.cwd, parent: from, name: msg.name, run: msg.run || null });
-        else this.newWorkspace({ cwd: msg.cwd, group: msg.group ? this.findGroup(msg.group) : this.groups[0], root: true, name: msg.name, run: msg.run || null });
-        break;
-      }
       case "set-status":
         if (p && msg.key && msg.value) {
           p.status[String(msg.key)] = {
@@ -715,6 +733,18 @@ class App {
       if (git && id in git) p.git = git[id];
       // what the agent says it's doing, in its own word (Nucleating, Working, ...)
       p.activityWord = p.vendors.length ? p.activity() : null;
+      if (p.vendors.length) this.checkQuestion(p);
+      else p.asking = null;
+      // an agent whose hooks we don't get: when its spinner has been gone for a while, it's done
+      if (p.activityWord) {
+        p.workingSince ||= Date.now();
+        p.workedAt = Date.now();
+      } else if (p.workedAt && Date.now() - p.workedAt > 5000) {
+        const quiet = !p.status.claude && !p.asking && p.vendors.length && p.workedAt - p.workingSince > 3000
+          && !this.notes.some((n) => n.pane === p && n.t > p.workedAt - 3000);
+        p.workedAt = p.workingSince = 0;
+        if (quiet) this.notify(p, VENDORS[p.vendors[0]]?.label || "", "Finished, ready for more");
+      }
       // an agent that died without telling us leaves no stale pill
       for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
     }
@@ -728,6 +758,32 @@ class App {
     this.refresh();
   }
 
+  /** What the agent asks, from its screen. Hooks tell late, or (Codex) not at all, and
+   * nothing says that a question was answered: the screen is right about both. */
+  checkQuestion(p) {
+    const question = p.readQuestion();
+    const st = p.status.claude;
+    if (question) {
+      if (!p.asking?.question || !sameQuestion(p.asking.question, question)) {
+        p.asking = { question, t: p.asking?.t || Date.now(), told: p.asking?.told };
+      }
+      // give the agent's own hook a moment to say it first
+      if (!p.asking.told && Date.now() - p.asking.t > 1500) {
+        p.asking.told = true;
+        if (!st) this.notify(p, VENDORS[p.vendors[0]]?.label || "", question.text.split("\n").filter((l) => l.trim()).pop() || "Needs an answer");
+      }
+      return;
+    }
+    if (p.asking?.question) {
+      p.asking = null;
+      this.markRead(p);
+    }
+    if (st?.color === "orange" && p.activityWord) p.status.claude = { ...st, value: "Running", color: "green", icon: "spinner" };
+    // it says it needs something that isn't a list of choices
+    if (p.status.claude?.color === "orange") p.asking ||= { text: p.ws.note || "Needs your attention", t: Date.now(), told: true };
+    else p.asking = null;
+  }
+
   // ------------------------------------------------------------ commands (menu + shortcuts)
   command(cmd, arg) {
     const ws = this.cur;
@@ -735,11 +791,18 @@ class App {
     const scale = (s) => this.setFontScale(s);
     const actions = {
       "new-workspace": () => this.newWorkspace(),
+      "new-ssh-workspace": () => this.newSshWorkspace(),
       "new-child-workspace": () => this.newWorkspace({ parent: ws }),
       "indent-workspace": () => ws && this.indent(ws),
       "outdent-workspace": () => ws && this.outdent(ws),
       "toggle-subtree": () => ws && this.toggleSubtree(ws.children.length ? ws : ws.parent),
       "new-group": () => this.newGroup({ withWs: ws }),
+      "command-palette": () => this.palette.open(),
+      "review-changes": () => this.reviewChanges(),
+      "new-worktree": () => this.newWorktree(),
+      "new-tab": () => ws?.newTab(),
+      "next-tab": () => ws?.stepTab(1),
+      "prev-tab": () => ws?.stepTab(-1),
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
       "close-pane": () => p?.hangup(),
@@ -754,17 +817,21 @@ class App {
       "settings": () => (this.settingsPanel.isOpen ? this.settingsPanel.close() : this.settingsPanel.open()),
       "themes": () => (this.picker.isOpen ? this.picker.close(true) : this.picker.open()),
       "copy": () => {
-        const s = p?.term.getSelection();
+        if (p?.kind === "browser" && document.activeElement === p.view) return p.view.copy();
+        const s = p?.term?.getSelection();
         if (s) navigator.clipboard.writeText(s);
-        else if (document.activeElement && document.activeElement !== p?.term.textarea) document.execCommand("copy");
+        else if (document.activeElement && document.activeElement !== p?.term?.textarea) document.execCommand("copy");
       },
       "paste": async () => {
-        if (document.activeElement?.tagName === "INPUT") return document.execCommand("paste");
-        const text = await navigator.clipboard.readText();
-        if (text) p?.term.paste(text);
+        if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) && document.activeElement !== p?.term?.textarea) return document.execCommand("paste");
+        if (p?.kind === "browser") return p.view.paste();
+        const text = await navigator.clipboard.readText().catch(() => "");
+        if (!text && p?.ws.ssh) return pasteImage(p, this);
+        if (text) p?.term?.paste(text);
       },
-      "select-all": () => (document.activeElement?.tagName === "INPUT" ? document.activeElement.select() : p?.term.selectAll()),
-      "clear": () => p?.term.clear(),
+      "select-all": () => (document.activeElement?.tagName === "INPUT" ? document.activeElement.select() : p?.kind === "browser" ? p.view.selectAll() : p?.term?.selectAll()),
+      "clear": () => p?.term?.clear(),
+      "open-browser": () => this.openBrowser(),
       "find": () => p && this.openFind(p),
       "font-bigger": () => scale(this.fontScale + 0.1),
       "font-smaller": () => scale(this.fontScale - 0.1),
@@ -812,17 +879,26 @@ class App {
     } else this.applySettings(st);
   }
 
+  /** What settings do outside the terminals. */
+  applyChrome() {
+    const s = this.settings;
+    document.body.classList.toggle("side-right", s["sidebar-position"] === "right");
+    document.documentElement.style.setProperty("--side-zoom", s["sidebar-text-size"] / 100);
+    this.keys = Object.values(shortcuts(this.env.platform === "darwin", s.shortcuts)).filter(Boolean);
+  }
+
   /** Take on settings read from the file. */
   applySettings(st) {
     const old = this.settings;
     this.settingsState = st;
     this.settings = st.values;
     if (same(old, this.settings)) return;
+    this.applyChrome();
     this.font = this.fontFromSettings();
     const px = Math.round(this.font.size * this.fontScale * 10) / 10;
     for (const p of this.panesById.values()) p.applySettings(px);
-    if (["appearance", "dark-theme", "light-theme"].some((k) => old[k] !== this.settings[k])) {
-      this.themeCfg = this.themeFromSettings();
+    if (["theme", "match-system", "dark-theme", "light-theme"].some((k) => old[k] !== this.settings[k])) {
+      this.themeCfg = readThemes(this.settings).cfg;
       this.applyTheme();
     }
     this.$usage.hidden = !this.settings["show-usage"];
@@ -832,56 +908,48 @@ class App {
   }
 
   // ------------------------------------------------------------ themes
-  /** {appearance: system|light|dark, dark: theme name, light: theme name} */
-  themeFromSettings() {
-    const s = this.settings;
-    return {
-      appearance: s.appearance,
-      dark: findTheme(s["dark-theme"]) || DEFAULT_DARK,
-      light: findTheme(s["light-theme"]) || DEFAULT_LIGHT,
-    };
-  }
-
+  /** themeCfg is {match, theme, dark, light}: one theme, or a pair that follows the system. */
   themeProblems() {
-    return ["dark-theme", "light-theme"].filter((k) => !findTheme(this.settings[k]))
-      .map((k) => ({ line: 0, message: `${k}: there is no theme called "${this.settings[k]}"` }));
+    return readThemes(this.settings).problems.map((message) => ({ line: 0, message }));
   }
 
   initTheme() {
-    this.themeCfg = this.themeFromSettings();
+    this.preview = null;
+    this.themeCfg = readThemes(this.settings).cfg;
     this.darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    this.darkQuery.addEventListener("change", () => this.themeCfg.appearance === "system" && this.applyTheme());
+    this.darkQuery.addEventListener("change", () => {
+      if (!this.themeCfg.match) return;
+      this.applyTheme();
+      this.picker.systemChanged();
+    });
     this.applyTheme();
   }
 
-  /** From `maeve theme`: open the picker, or set themes / the appearance. */
+  /** From `maeve theme`: open the picker, or change the themes. */
   themeMessage(msg) {
     if (msg.action === "open") return this.picker.open();
     if (msg.action !== "set") return;
-    const cfg = { ...this.themeCfg };
-    if (["system", "light", "dark"].includes(msg.appearance)) cfg.appearance = msg.appearance;
-    for (const slot of ["dark", "light"]) if (findTheme(msg[slot])) cfg[slot] = findTheme(msg[slot]);
-    if (findTheme(msg.name)) {
-      const slot = cfg.appearance === "system" ? (this.systemDark() ? "dark" : "light") : cfg.appearance;
-      cfg[slot] = findTheme(msg.name);
-    }
+    let cfg = { ...this.themeCfg };
+    if (findTheme(msg.name)) cfg = { ...cfg, theme: findTheme(msg.name), match: false };
+    for (const kind of ["dark", "light"]) if (findTheme(msg[kind])) cfg = { ...cfg, [kind]: findTheme(msg[kind]), match: true };
+    if (typeof msg.match === "boolean") cfg = withMatch(cfg, msg.match);
     this.setThemeCfg(cfg);
   }
 
-  systemDark() {
-    return this.darkQuery.matches;
+  /** Which half of the pair the system calls for: only meaningful while matching it. */
+  systemKind() {
+    return this.darkQuery.matches ? "dark" : "light";
   }
 
   /** The theme name the settings call for right now. */
   activeThemeName() {
     const c = this.themeCfg;
-    const mode = c.appearance === "system" ? (this.systemDark() ? "dark" : "light") : c.appearance;
-    return c[mode];
+    return c.match ? c[this.systemKind()] : c.theme;
   }
 
   setThemeCfg(cfg) {
     const changes = {};
-    for (const [k, key] of [["appearance", "appearance"], ["dark", "dark-theme"], ["light", "light-theme"]]) {
+    for (const [k, key] of [["match", "match-system"], ["theme", "theme"], ["dark", "dark-theme"], ["light", "light-theme"]]) {
       if (cfg[k] !== this.themeCfg[k]) changes[key] = cfg[k];
     }
     this.themeCfg = { ...cfg };
@@ -889,15 +957,17 @@ class App {
     if (Object.keys(changes).length) this.changeSettings(changes);
   }
 
-  /** Show a theme without choosing it (the picker's preview). */
+  /** Show a theme without choosing it (the picker's preview); null goes back. */
   previewTheme(name) {
-    this.applyTheme(name);
+    this.preview = name;
+    this.applyTheme();
   }
 
-  applyTheme(name = this.activeThemeName()) {
-    // native menus and scrollbars follow the appearance; "system" also lets the
-    // prefers-color-scheme query keep reporting the OS's own setting
-    api.setAppearance(this.themeCfg.appearance);
+  applyTheme() {
+    const name = this.preview || this.activeThemeName();
+    // native menus and scrollbars follow the theme. Matching the system leaves them to
+    // it, which also lets the prefers-color-scheme query report the system's setting
+    api.setAppearance(this.themeCfg.match ? "system" : getTheme(name).dark ? "dark" : "light");
     const t = getTheme(name);
     if (this.theme === t) return;
     this.theme = t;
@@ -907,7 +977,7 @@ class App {
     document.body.classList.toggle("light", !t.dark);
     if (t.fx) document.body.dataset.fx = t.fx;
     else delete document.body.dataset.fx;
-    for (const p of this.panesById.values()) p.term.options.theme = t.term;
+    for (const p of this.panesById.values()) if (p.term) p.term.options.theme = t.term;
     this.system.draw(); // its colours are read from the theme
     api.setWindowBg(t.vars["--bg"]);
   }
@@ -919,15 +989,67 @@ class App {
     this.saveSoon();
   }
 
+  /** What changed in the repository, beside its terminals. */
+  reviewChanges(ws = this.cur) {
+    if (!ws) return;
+    const has = ws.panes.find((p) => p.kind === "review");
+    if (has) return this.focusPane(has);
+    if (ws.ssh) return this.notify(ws.focused, "", "Reviewing changes works for repositories on this computer only, for now");
+    ws.split("h", { review: ws.focused.cwd() });
+  }
+
+  async openWorktree(branch, cwd, opts) {
+    const r = await api.worktree(cwd, branch);
+    if (r.error) throw new Error(r.error);
+    return { path: r.ok.path, ws: this.newWorkspace({ ...opts, cwd: r.ok.path, name: branch }) };
+  }
+
+  async newWorktree() {
+    const ws = this.cur;
+    if (!ws || ws.ssh) return;
+    let text = "A branch in a folder of its own, so that two agents don't edit the same files. A new branch starts from the current commit.";
+    for (;;) {
+      const branch = await ask({ title: "New git worktree", text, input: true, placeholder: "Branch", ok: "Open" });
+      if (!branch) return;
+      try {
+        return await this.openWorktree(branch.trim(), ws.focused.cwd(), { parent: ws });
+      } catch (e) {
+        text = `That didn't work: ${e.message}`;
+      }
+    }
+  }
+
+  async newSshWorkspace() {
+    const ssh = await ask({
+      title: "New SSH workspace", text: "Its terminals keep running on the server, even while you aren't connected.",
+      input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Connect", suggest: await api.sshHosts(),
+    });
+    if (ssh) this.newWorkspace({ ssh: ssh.trim() });
+  }
+
+  /** A page beside the terminals: in the workspace's browser pane, or a new one. */
+  openBrowser(url = null, ws = this.cur) {
+    if (!ws) return;
+    const has = ws.panes.find((p) => p.kind === "browser");
+    this.select(ws);
+    if (!has) return ws.split("h", { url: url || "about:blank" });
+    if (url) has.go(url);
+    requestAnimationFrame(() => (url ? has.focus() : has.$url.focus()));
+    return has;
+  }
+
   openFind(p) {
+    if (p.kind === "review") return;
     p.el.querySelector(".find")?.remove();
     const input = el("input.find-input", { placeholder: "Find", spellcheck: "false" });
     const close = () => {
       bar.remove();
-      p.search.clearDecorations();
+      if (page) p.view.stopFindInPage("clearSelection");
+      else p.search.clearDecorations();
       p.focus();
     };
-    const go = (back) => (back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
+    const page = p.kind === "browser";
+    const go = (back) => (page ? input.value && p.view.findInPage(input.value, { forward: !back }) : back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") close();
       else if (e.key === "Enter") go(e.shiftKey);
@@ -943,7 +1065,7 @@ class App {
 
   refocus() {
     requestAnimationFrame(() => {
-      if (!this.editing && !this.settingsPanel.isOpen && document.activeElement?.tagName !== "INPUT") this.cur?.focused?.focus();
+      if (!this.editing && !this.settingsPanel.isOpen && !/^(INPUT|WEBVIEW)$/.test(document.activeElement?.tagName) && !document.activeElement?.closest(".rv-write")) this.cur?.focused?.focus();
     });
   }
 
@@ -957,7 +1079,8 @@ class App {
   }
 
   refresh(force = false) {
-    const unread = this.notes.filter((n) => !n.read).length;
+    // an agent waiting for an answer counts once, seen or not, until it gets one
+    const unread = new Set([...this.notes.filter((n) => !n.read && !n.pane.asking), ...this.alerts.asking()]).size;
     this.$bellCount.textContent = unread ? String(unread) : "";
     api.badge(unread);
     this.$title.textContent = this.cur ? this.cur.displayName() : "";
@@ -987,11 +1110,26 @@ class App {
       this._listHtml = html;
       this.$list.replaceChildren(...rows);
     }
-    if (this.$notes.classList.contains("open")) this.fillNotes();
+    this.drawMinis();
+    this.cur?.drawTabs();
+    if (this.alerts.isOpen) this.alerts.fill();
     const input = this.$list.querySelector("input.rename");
     if (input) {
       input.focus();
       input.select();
+    }
+  }
+
+  /** The live previews in the rows. They keep their canvas when the rows are rebuilt. */
+  drawMinis() {
+    if (document.hidden) return;
+    const view = this.$list.getBoundingClientRect();
+    const byId = new Map(this.allWs().map((ws) => [ws.id, ws]));
+    for (const holder of this.$list.querySelectorAll(".ws-mini")) {
+      const ws = byId.get(holder.dataset.ws);
+      const r = holder.getBoundingClientRect();
+      if (!ws || r.bottom < view.top - 100 || r.top > view.bottom + 100) continue;
+      (ws.mini ||= new Mini(this, ws)).show(holder);
     }
   }
 
@@ -1098,14 +1236,26 @@ class App {
     const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
     const parts = [];
+    const link = ws.ssh && this.links.get(ws.ssh)?.state;
+    if (ws.ssh) parts.push(`⇅ ${ws.name ? ws.ssh : "ssh"}${link === "connected" ? "" : link === "connecting" ? " · connecting" : " · not connected"}`);
     const cwd = (ws.focused || ws.panes[0])?.cwd();
     if (ws.branch && this.settings["show-git"]) {
       parts.push(`⎇ ${ws.branch}`);
       if (ws.pr) parts.push(ws.pr);
-    } else if (cwd && cwd !== this.env.home) parts.push(cwd.replace(this.env.home, "~"));
-    if (ws.ports.length && this.settings["show-ports"]) parts.push(ws.ports.slice(0, 4).map((p) => `:${p}`).join(" "));
+    } else if (cwd && cwd !== this.env.home && cwd !== "~") parts.push(ws.ssh ? cwd : cwd.replace(this.env.home, "~"));
     if (ws.panes.length > 1) parts.push(`${ws.panes.length} panes`);
-    if (!parts.length) {
+    const ports = !this.settings["show-ports"] ? [] : ws.ports.slice(0, 4).map((port) => el("button.ws-port", {
+      text: `:${port}`, title: `Open localhost:${port} here (Ctrl or Cmd: in your own browser)`,
+      on: {
+        click: (e) => {
+          e.stopPropagation();
+          if ((e.ctrlKey || e.metaKey) && !ws.ssh) api.openExternal(`http://localhost:${port}`);
+          else this.openBrowser(`http://localhost:${port}`, ws);
+        },
+        dblclick: (e) => e.stopPropagation(),
+      },
+    }));
+    if (!parts.length && !ports.length) {
       const t = (ws.focused || ws.panes[0])?.title;
       if (t) parts.push(t);
     }
@@ -1203,9 +1353,10 @@ class App {
       }) : null,
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
     pills.length ? el("div.pills", pills) : null,
-    parts.length ? el("div.ws-meta", { text: parts.join("  ·  ") }) : null,
+    parts.length || ports.length ? el("div.ws-meta.with-ports", parts.length ? el("span", { text: parts.join("  ·  ") }) : null, ports) : null,
     ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
     cmds.length && this.settings["show-commands"] ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
+    this.settings["show-preview"] ? el("div.ws-mini", { "data-ws": ws.id, style: { height: `${miniHeight}px` } }) : null,
     prog ? el("div.ws-progress",
       el(`div.bar${hint === 2 ? ".error" : hint === 4 ? ".paused" : hint === 3 ? ".busy" : ""}`,
         el("div.fill", { style: { width: `${Math.max(0, Math.min(1, prog.value)) * 100}%` } })),
@@ -1275,6 +1426,8 @@ const ICONS = {
   folder: "M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10.9a1 1 0 0 1-1-1zM8 7.5v4M6 9.5h4",
   "split-right": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 3v10",
   "split-down": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM1.5 8h13",
+  diff: "M8 2.5v6M5 5.5h6M5 12.5h6",
+  globe: "M8 2.2a5.8 5.8 0 1 0 0 11.6a5.8 5.8 0 1 0 0-11.6zM2.4 8h11.2M8 2.2c4 3.6 4 8 0 11.6c-4-3.6-4-8 0-11.6",
   palette: "M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.4-.7 1.1-1.4-.3-.9.3-1.8 1.3-1.8h1.5a1.9 1.9 0 0 0 1.9-1.9C13.8 4.9 11.3 2.2 8 2.2zM5 8h.01M6.3 5.2h.01M9.4 4.8h.01",
   gear: "M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6zM6 9.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6z",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 13.8a1.6 1.6 0 0 0 3 0",

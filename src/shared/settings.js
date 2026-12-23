@@ -2,14 +2,18 @@
 // `maeve config`. The file is plain "key = value" lines with # comments. Changing a
 // setting from the app edits only that line, so comments and order survive.
 
+const { readShortcut, readShortcuts } = require("./keys");
+
 const VENDOR_IDS = ["claude", "codex", "cursor", "gemini", "copilot", "other"];
 
 // type: bool | number | choice | text | theme | list. A null default is written "auto".
+// kind: only dark or light themes. when: only shown in the window while that is so.
 const SETTINGS = [
   { section: "Appearance" },
-  { key: "appearance", type: "choice", options: ["system", "light", "dark"], default: "dark", label: "Appearance", help: "Follow the system, or always use the light or dark theme" },
-  { key: "dark-theme", type: "theme", default: "Maeve Dark", label: "Dark theme", help: "See them all with: maeve theme list" },
-  { key: "light-theme", type: "theme", default: "Maeve Light", label: "Light theme", help: "Used when the appearance is light" },
+  { key: "theme", type: "theme", default: "Maeve Dark", label: "Theme", help: "See them all with: maeve theme list", when: { "match-system": false } },
+  { key: "match-system", type: "bool", default: false, label: "Match system", help: "Switch between a dark and a light theme when the system does" },
+  { key: "dark-theme", type: "theme", kind: "dark", default: "Maeve Dark", label: "Dark theme", help: "With match-system, used while the system is dark", when: { "match-system": true } },
+  { key: "light-theme", type: "theme", kind: "light", default: "Maeve Light", label: "Light theme", help: "With match-system, used while the system is light", when: { "match-system": true } },
 
   { section: "Text" },
   { key: "font-family", type: "text", default: null, label: "Font", help: "An installed monospace font, e.g. JetBrains Mono" },
@@ -20,15 +24,27 @@ const SETTINGS = [
 
   { section: "Terminal" },
   { key: "shell", type: "text", default: null, label: "Shell", help: "Full path, e.g. /usr/bin/fish. For new terminals; auto is your login shell" },
+  { key: "keep-running", type: "bool", default: true, label: "Keep running after quitting", help: "Programs carry on when Maeve quits or updates, and are back when it opens" },
   { key: "scrollback", type: "number", default: 20000, min: 0, max: 1000000, step: 1000, whole: true, label: "Scrollback", help: "Lines kept per terminal" },
   { key: "copy-on-select", type: "bool", default: false, label: "Copy on select", help: "Selecting text copies it" },
   { key: "new-workspace-directory", type: "choice", options: ["current", "home"], default: "current", label: "New workspaces open in", help: "The current pane's directory, or your home directory" },
 
+  { key: "keep-last-screen", type: "bool", default: false, label: "Keep a program's last screen", help: "When a full-screen program closes, leave what it showed in the scrollback" },
+  { key: "link-click", type: "choice", options: ["click", "modifier"], default: "click", label: "Open links with", help: "A click, or a click while holding Ctrl (Cmd on a Mac)" },
+  { key: "open-links-in", type: "choice", options: ["browser", "maeve"], default: "browser", label: "Open links in", help: "Your own browser, or a page beside the terminal" },
+
+  { section: "Keyboard" },
+  { key: "shortcuts", type: "text", default: null, valid: readShortcuts, label: "Shortcuts", help: "Your own, e.g. split-right: Ctrl+Alt+S, find: none. The names: maeve config keys" },
+  { key: "global-shortcut", type: "text", default: null, valid: readShortcut, label: "Show or hide Maeve", help: "Works from any app, e.g. F12. On Wayland, set your desktop to run: maeve toggle" },
+
   { section: "Sidebar" },
+  { key: "sidebar-position", type: "choice", options: ["left", "right"], default: "left", label: "Side", help: "Which side of the window it is on" },
+  { key: "sidebar-text-size", type: "number", default: 100, min: 70, max: 200, step: 5, label: "Text size", help: "In percent, 70 to 200" },
   { key: "show-git", type: "bool", default: true, label: "Branch and pull request", help: "Show them on each workspace" },
   { key: "show-ci", type: "bool", default: true, label: "CI status", help: "Look up GitHub Actions with the gh command" },
   { key: "show-ports", type: "bool", default: true, label: "Listening ports", help: "Show ports opened by programs in the workspace" },
   { key: "show-commands", type: "bool", default: true, label: "Running commands", help: "Show what each terminal is running" },
+  { key: "show-preview", type: "bool", default: true, label: "Live preview", help: "Show the latest lines of each workspace's terminals" },
   { key: "hover-preview", type: "bool", default: true, label: "Preview on hover", help: "Point at a workspace to see its terminals" },
 
   { section: "Notifications" },
@@ -81,6 +97,7 @@ function check(key, raw) {
       return bad ? { error: `${key}: "${bad}" is not one of ${s.options.join(", ")}` } : { value: items };
     }
     default:
+      if (text && s.valid?.(text).error) return { error: `${key}: ${s.valid(text).error}` };
       return text ? { value: text } : { error: `${key} is empty` };
   }
 }
@@ -143,6 +160,43 @@ function update(text, changes) {
   return lines.join("\n");
 }
 
+/** Settings for the old "appearance" (system, light or dark) and its two themes. */
+function fromAppearance(mode, dark = BY_KEY.get("dark-theme").default, light = BY_KEY.get("light-theme").default) {
+  return { theme: mode === "light" ? light : dark, "match-system": mode === "system" };
+}
+
+/** Bring an older file up to date: its "appearance" line becomes theme and match-system. */
+function migrate(text) {
+  const lines = text.split(/\r?\n/);
+  const uncomment = (line) => line.replace(/^\s*#\s*/, "");
+  const old = lines.map((line, i) => i).filter((i) => readLine(uncomment(lines[i]))?.key === "appearance");
+  if (!old.length) return text;
+  const active = old.filter((i) => !/^\s*#/.test(lines[i]));
+  const at = active.length ? active[active.length - 1] : old[old.length - 1]; // the last one counts
+  const has = new Set(lines.map((line) => readLine(line)?.key));
+  const { values } = parse(text);
+  const changes = fromAppearance(active.length ? readLine(lines[at]).raw.toLowerCase() : "dark", values["dark-theme"], values["light-theme"]);
+  for (const k of Object.keys(changes)) if (has.has(k)) delete changes[k];
+  const help = (key) => `# ${BY_KEY.get(key).help}`;
+  const out = [];
+  lines.forEach((line, i) => {
+    if (i === at) {
+      if (/^# Follow the system, or always use/.test(out[out.length - 1] || "")) out.pop();
+      const note = active.length && readLine(line).note;
+      if (note) out.push(note);
+      for (const [j, key] of ["theme", "match-system"].entries()) {
+        if (has.has(key)) continue;
+        if (j && out.length) out.push("");
+        out.push(help(key), `# ${key} = ${format(BY_KEY.get(key).default)}`);
+      }
+    } else if (old.includes(i)) return;
+    else if (line === "# See them all with: maeve theme list" && /^#?\s*dark-theme\b/.test(lines[i + 1] || "")) out.push(help("dark-theme"));
+    else if (line === "# Used when the appearance is light") out.push(help("light-theme"));
+    else out.push(line);
+  });
+  return update(out.join("\n"), changes);
+}
+
 /** A new settings file: every setting, explained, commented out at its default. */
 function template(where) {
   const out = [
@@ -163,4 +217,4 @@ function template(where) {
   return out.join("\n");
 }
 
-module.exports = { SETTINGS, BY_KEY, defaults, normKey, check, parse, update, template, format, same };
+module.exports = { SETTINGS, BY_KEY, defaults, normKey, check, parse, update, fromAppearance, migrate, template, format, same };

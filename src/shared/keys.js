@@ -1,0 +1,105 @@
+// Every command with a name, and its shortcut: [name, macOS, Linux]. The menus, the
+// command palette and the `shortcuts` setting all go by this list.
+const COMMANDS = {
+  "command-palette": ["Command Palette…", "Cmd+Shift+P", "Ctrl+Shift+P"],
+  "new-workspace": ["New Workspace", "Cmd+T", "Ctrl+Shift+T"],
+  "new-child-workspace": ["New Child Workspace", "Cmd+Alt+T", "Ctrl+Shift+N"],
+  "new-ssh-workspace": ["New SSH Workspace…", "Cmd+Shift+S", "Ctrl+Shift+S"],
+  "new-worktree": ["New Git Worktree…", "Cmd+Shift+Y", "Ctrl+Shift+Y"],
+  "new-group": ["New Group", "Cmd+Shift+G", "Ctrl+Shift+G"],
+  "new-tab": ["New Tab", "Cmd+Shift+O", "Ctrl+Shift+O"],
+  "next-tab": ["Next Tab", "Ctrl+PageDown", "Ctrl+PageDown"],
+  "prev-tab": ["Previous Tab", "Ctrl+PageUp", "Ctrl+PageUp"],
+  "split-right": ["Split Right", "Cmd+D", "Ctrl+Shift+D"],
+  "split-down": ["Split Down", "Cmd+Shift+D", "Ctrl+Shift+E"],
+  "open-browser": ["Open Browser", "Cmd+Shift+L", "Ctrl+Shift+L"],
+  "review-changes": ["Review Changes", "Cmd+Shift+J", "Ctrl+Shift+J"],
+  "close-pane": ["Close Pane", "Cmd+W", "Ctrl+Shift+W"],
+  "rename-workspace": ["Rename Workspace…", "Cmd+Shift+R", "Ctrl+Shift+R"],
+  "next-workspace": ["Next Workspace", "Cmd+Shift+]", "Ctrl+Shift+]"],
+  "prev-workspace": ["Previous Workspace", "Cmd+Shift+[", "Ctrl+Shift+["],
+  "move-workspace-down": ["Move Workspace Down", "Cmd+Ctrl+Down", "Ctrl+Shift+PageDown"],
+  "move-workspace-up": ["Move Workspace Up", "Cmd+Ctrl+Up", "Ctrl+Shift+PageUp"],
+  "indent-workspace": ["Indent Workspace", "Cmd+Ctrl+Right", "Ctrl+Shift+Alt+Right"],
+  "outdent-workspace": ["Outdent Workspace", "Cmd+Ctrl+Left", "Ctrl+Shift+Alt+Left"],
+  "toggle-subtree": ["Collapse or Expand Children", "Cmd+Ctrl+.", "Ctrl+Shift+."],
+  "jump-unread": ["Jump to Unread", "Cmd+Shift+U", "Ctrl+Shift+U"],
+  "notifications": ["Notifications", "Cmd+Shift+I", "Ctrl+Shift+I"],
+  "toggle-sidebar": ["Toggle Sidebar", "Cmd+Shift+B", "Ctrl+Shift+B"],
+  "settings": ["Settings…", "Cmd+,", "Ctrl+Shift+,"],
+  "themes": ["Themes…", "Cmd+Shift+K", "Ctrl+Shift+K"],
+  "copy": ["Copy", "Cmd+C", "Ctrl+Shift+C"],
+  "paste": ["Paste", "Cmd+V", "Ctrl+Shift+V"],
+  "select-all": ["Select All", "Cmd+A", "Ctrl+Shift+A"],
+  "clear": ["Clear Buffer", "Cmd+K", null],
+  "find": ["Find…", "Cmd+F", "Ctrl+Shift+F"],
+  "font-bigger": ["Bigger Text", "Cmd+=", "Ctrl+Shift+="],
+  "font-smaller": ["Smaller Text", "Cmd+-", "Ctrl+Shift+-"],
+  "font-reset": ["Actual Size", "Cmd+0", "Ctrl+Shift+0"],
+  "focus-left": ["Focus Pane Left", "Cmd+Alt+Left", "Ctrl+Alt+Left"],
+  "focus-right": ["Focus Pane Right", "Cmd+Alt+Right", "Ctrl+Alt+Right"],
+  "focus-up": ["Focus Pane Up", "Cmd+Alt+Up", "Ctrl+Alt+Up"],
+  "focus-down": ["Focus Pane Down", "Cmd+Alt+Down", "Ctrl+Alt+Down"],
+  "quit-stop": ["Quit and Stop Everything", null, null],
+};
+
+const MODS = { cmd: "Cmd", command: "Cmd", ctrl: "Ctrl", control: "Ctrl", alt: "Alt", option: "Alt", shift: "Shift", super: "Super", meta: "Super" };
+const NAMED = ["Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End", "Insert", "Delete", "Backspace", "Enter", "Tab", "Space", "Escape", "Plus"];
+
+/** A shortcut in its usual spelling, or {error}. It needs a modifier, or to be an F key. */
+function readShortcut(text) {
+  const parts = String(text).trim().replace(/\+\+$/, "+Plus").split("+").map((x) => x.trim());
+  const key = parts.pop();
+  const mods = parts.map((m) => MODS[m.toLowerCase()]);
+  const named = NAMED.find((n) => n.toLowerCase() === key.toLowerCase());
+  const fkey = /^f([1-9]|1\d|2[0-4])$/i.test(key);
+  if (mods.includes(undefined) || !(named || fkey || /^[\x21-\x7e]$/.test(key))) return { error: `"${text}" is not a shortcut (like Ctrl+Shift+X or F12)` };
+  if (!fkey && !mods.some((m) => m !== "Shift")) return { error: `"${text}" needs Ctrl, Alt or Cmd, or you couldn't type it any more` };
+  return { value: [...new Set(mods), named || key.toUpperCase()].join("+") };
+}
+
+/** "split-right: Ctrl+Alt+S, find: none" -> {map: {command: shortcut or null}} or {error}. */
+function readShortcuts(text) {
+  const map = {};
+  // a comma can be a shortcut's key too: only one before the next "name:" separates
+  for (const item of String(text || "").split(/,\s*(?=[a-z-]+\s*:)/i).filter((x) => x.trim())) {
+    const m = item.match(/^\s*([a-z-]+)\s*:\s*(.+?)\s*$/i);
+    if (!m) return { error: `expected "command: shortcut", found "${item.trim()}"` };
+    const cmd = m[1].toLowerCase();
+    if (!Object.hasOwn(COMMANDS, cmd)) return { error: `no command is called "${cmd}" (see them with: maeve config keys)` };
+    if (m[2].toLowerCase() === "none") map[cmd] = null;
+    else {
+      const r = readShortcut(m[2]);
+      if (r.error) return r;
+      map[cmd] = r.value;
+    }
+  }
+  return { map };
+}
+
+/** command -> shortcut, with the user's own. A shortcut they reuse leaves its old command. */
+function shortcuts(mac, text) {
+  const own = readShortcuts(text).map || {};
+  const taken = new Set(Object.values(own));
+  const out = {};
+  for (const [cmd, [, m, l]] of Object.entries(COMMANDS)) {
+    const usual = mac ? m : l;
+    out[cmd] = cmd in own ? own[cmd] : taken.has(usual) ? null : usual;
+  }
+  return out;
+}
+
+/** Whether a keydown event is this shortcut. */
+function pressed(e, shortcut) {
+  if (!shortcut) return false;
+  const parts = shortcut.split("+");
+  const key = parts.pop();
+  const want = (m) => parts.includes(m);
+  if (e.ctrlKey !== want("Ctrl") || e.altKey !== want("Alt") || e.shiftKey !== want("Shift") || e.metaKey !== (want("Cmd") || want("Super"))) return false;
+  const names = { Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Space: " ", Plus: "+" };
+  if ((names[key] || key).toLowerCase() === e.key.toLowerCase()) return true;
+  // with Shift or Alt the key says something else: go by where it is
+  return /^[A-Z]$/.test(key) ? e.code === `Key${key}` : /^\d$/.test(key) ? e.code === `Digit${key}` : false;
+}
+
+module.exports = { COMMANDS, readShortcut, readShortcuts, shortcuts, pressed };

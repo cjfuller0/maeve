@@ -1,13 +1,12 @@
-// Maeve's main process: owns the window, the terminals' PTYs, the socket the `maeve`
+// Maeve's main process: owns the window, the link to the terminals' keeper, the socket the `maeve`
 // CLI and agent hooks talk to, process probes, usage collection and saving the session.
 // The renderer owns the layout and sidebar state.
 "use strict";
-const { app, BrowserWindow, ipcMain, Menu, Notification, nativeTheme, shell: eshell, screen } = require("electron");
+const { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, globalShortcut, nativeTheme, shell: eshell, screen } = require("electron");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const pty = require("node-pty");
 
 const claude = require("./claude");
 const { validSid } = require("../shared/claude-session");
@@ -17,10 +16,14 @@ const session = require("./session");
 const { gitInfo, PRCache, prLabel } = require("./git");
 const { CICache } = require("./ci");
 const { Usage } = require("./usage");
+const { Ptys } = require("./ptys");
+const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
+const browser = require("./browser");
+const review = require("./review");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
-const { same, defaults } = require("../shared/settings");
+const { same, defaults, fromAppearance } = require("../shared/settings");
 
 const IS_MAC = process.platform === "darwin";
 const HOME = os.homedir();
@@ -79,7 +82,15 @@ function which(name) {
 let win = null;
 let quitting = false;
 let savedOnQuit = false;
-const ptys = new Map(); // paneId -> {proc, pid}
+// the terminals live in a process of their own, which outlives this one
+const ptys = new Ptys({ dir: path.join(RUNTIME_DIR, "terminals") });
+// and those of ssh workspaces, in one on their server
+const remotes = new Remotes(() => ({
+  ssh: process.env.MAEVE_SSH || "ssh",
+  env: { SSH_ASKPASS: ASKPASS, SSH_ASKPASS_REQUIRE: "force", DISPLAY: process.env.DISPLAY || ":0", MAEVE_SOCKET: SOCK },
+}));
+const ASKPASS = path.join(RUNTIME_DIR, "askpass");
+let stopOnQuit = false; // "Quit and Stop Everything"
 const usage = new Usage();
 let runningVendors = new Set();
 let forceSlow = false; // a PR or CI lookup finished: refresh git info on the next tick
@@ -98,6 +109,9 @@ function installRuntime() {
   const { settings } = claude.install(BIN_DIR, { execPath: process.execPath, cliPath, sock: SOCK, runAsNode: true });
   claudeSettings = settings;
   shellInt.install(path.join(RUNTIME_DIR, "shell"));
+  // ssh runs this for passwords, passphrases and unknown hosts: it asks in a dialog
+  const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+  fs.writeFileSync(ASKPASS, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(cliPath)} askpass "$1"\n`, { mode: 0o700 });
 }
 
 // Claude sessions started under the old GTK Maeve keep its hooks when they are reattached,
@@ -125,31 +139,20 @@ function listenOn(sock) {
   } catch {
     /* not there */
   }
-  const srv = net.createServer((c) => {
+  const srv = net.createServer({ allowHalfOpen: true }, (c) => {
     let buf = "";
     c.setEncoding("utf8");
     c.on("data", (d) => {
       buf += d;
       if (buf.length > 1 << 20) c.destroy();
     });
-    c.on("end", () => {
-      const msgs = [];
-      for (const line of buf.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          msgs.push(JSON.parse(line));
-        } catch {
-          /* bad line */
-        }
-      }
-      // a hook's messages come as one batch, and one of them names the Claude session:
-      // the app routes the batch by it, since a reattached session keeps the pane id
-      // (and socket) it was started with, wherever it is now
-      const sid = msgs.find((m) => m && m.cmd === "claude-session" && validSid(m.session_id))?.session_id;
-      for (const m of msgs) {
-        if (sid && m && typeof m === "object" && !m.session_id) m.session_id = sid;
-        onMessage(m);
-      }
+    c.on("end", async () => {
+      const msgs = jsonLines(buf);
+      if (msgs.length === 1 && msgs[0]?.reply) {
+        const result = await request(msgs[0], c);
+        if (!c.destroyed) c.write(JSON.stringify(result));
+      } else onBatch(msgs);
+      c.end();
     });
     c.on("error", () => {});
   });
@@ -157,19 +160,73 @@ function listenOn(sock) {
   srv.listen(sock, () => fs.chmodSync(sock, 0o600));
 }
 
+function jsonLines(text) {
+  return text.split("\n").flatMap((line) => {
+    if (!line.trim()) return [];
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return []; // bad line
+    }
+  });
+}
+
+function raise() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/** Pass on a message that wants an answer (see src/renderer/control.js). */
+const asked = new Map(); // number -> resolve
+let asks = 0;
+function request(msg, c) {
+  return new Promise((resolve) => {
+    const n = ++asks;
+    asked.set(n, resolve);
+    c.on("close", () => asked.delete(n));
+    if (!win || win.isDestroyed()) resolve({ error: "Maeve is closing" });
+    else {
+      if (msg.cmd === "new" && !msg.background || msg.cmd === "focus") raise();
+      send("sock:request", n, msg);
+    }
+  });
+}
+
+/** One connection's messages. */
+function onBatch(msgs) {
+  // a hook's messages come as one batch, and one of them names the Claude session:
+  // the app routes the batch by it, since a reattached session keeps the pane id
+  // (and socket) it was started with, wherever it is now
+  const sid = msgs.find((m) => m && m.cmd === "claude-session" && validSid(m.session_id))?.session_id;
+  for (const m of msgs) {
+    if (sid && m && typeof m === "object" && !m.session_id) m.session_id = sid;
+    onMessage(m);
+  }
+}
+
+/** What agents' hooks had to say while Maeve was closed; see keepForLater in the CLI. */
+function readMissed() {
+  const file = path.join(RUNTIME_DIR, "missed.jsonl");
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    fs.rmSync(file);
+    jsonLines(text).forEach((batch) => Array.isArray(batch) && onBatch(batch));
+  } catch (e) {
+    if (e.code !== "ENOENT") console.error("maeve: missed messages:", e.message);
+  }
+}
+
 function onMessage(msg) {
   if (!msg || typeof msg !== "object") return;
+  if (msg.cmd === "toggle") return toggleWindow();
   if (msg.cmd === "agent-limits") {
     usage.setLimits(String(msg.vendor || "claude"), msg.rate_limits);
     sendUsage();
     return;
   }
   if (msg.cmd === "claude-session") msg.transcript = claude.hasTranscript(msg.session_id);
-  if (msg.cmd === "new" && win) {
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  }
   send("sock:message", msg);
 }
 
@@ -200,8 +257,10 @@ function createWindow(saved) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true, // browser panes; see src/main/browser.js for what they may do
     },
   });
+  browser.guard(win);
   if (b?.maximized) win.maximize();
   win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   win.once("ready-to-show", () => win.show());
@@ -237,12 +296,9 @@ function requestSaveThenQuit() {
 function finishQuit() {
   if (savedOnQuit) return;
   savedOnQuit = true;
-  for (const { proc } of ptys.values()) {
-    try {
-      proc.kill("SIGHUP");
-    } catch {
-      /* gone */
-    }
+  if (stopOnQuit || !settings.values["keep-running"]) {
+    ptys.stopAll();
+    remotes.stopAll();
   }
   app.quit();
 }
@@ -258,8 +314,12 @@ function writeSession(data) {
 }
 
 // ---------------------------------------------------------------- ptys
-function spawnPane({ paneId, cwd, run, cols, rows }) {
-  if (ptys.has(paneId)) return;
+function spawnPane({ paneId, cwd, run, cols, rows, ssh }) {
+  if (ssh) {
+    if (validHost(ssh)) remotes.open(ssh, { id: paneId, cwd, run, cols, rows });
+    else send("pty:data", paneId, `\r\nmaeve: "${ssh}" is not a host for ssh\r\n`);
+    return;
+  }
   const dir = cwd && fs.existsSync(cwd) ? cwd : HOME;
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith("ELECTRON_") || k === "CHROME_DESKTOP") delete env[k];
@@ -276,78 +336,87 @@ function spawnPane({ paneId, cwd, run, cols, rows }) {
   const spec = shellInt.spawnSpec(resolveShell(), {
     integrationDir: path.join(RUNTIME_DIR, "shell"), binDir: BIN_DIR, login: IS_MAC, env,
   });
-  let proc;
-  try {
-    proc = pty.spawn(spec.file, spec.args, { name: "xterm-256color", cols: cols || 80, rows: rows || 24, cwd: dir, env: spec.env });
-  } catch (e) {
-    send("pty:data", paneId, `\r\nmaeve: could not start ${spec.file}: ${e.message}\r\n`);
-    return;
-  }
-  ptys.set(paneId, { proc, pid: proc.pid });
-  // batch output per frame: many small writes are the main cost with busy agents
-  let pending = "";
-  let timer = null;
-  proc.onData((d) => {
-    pending += d;
-    if (!timer) {
-      timer = setTimeout(() => {
-        send("pty:data", paneId, pending);
-        pending = "";
-        timer = null;
-      }, 4);
-    }
+  ptys.open({ id: paneId, file: spec.file, args: spec.args, cwd: dir, env: spec.env, cols: cols || 80, rows: rows || 24, run });
+}
+
+function wirePtys() {
+  ptys.on("data", (id, data) => send("pty:data", id, data));
+  ptys.on("started", (id, info) => send("pty:started", id, info));
+  ptys.on("failed", (id, message) => send("pty:data", id, `\r\nmaeve: ${message}\r\n`));
+  ptys.on("exit", (id) => !quitting && send("pty:exit", id));
+  remotes.on("data", (id, data, replay) => send("pty:data", id, data, replay));
+  remotes.on("started", (id, info) => send("pty:started", id, info));
+  remotes.on("exit", (id) => !quitting && send("pty:exit", id));
+  remotes.on("info", onRemoteInfo);
+  remotes.on("state", async (host, state, h) => {
+    if (state.state === "connected" && proxied.has(host)) await browser.through(host, h.proxy);
+    send("remote:state", host, state);
   });
-  proc.onExit(() => {
-    ptys.delete(paneId);
-    if (timer) {
-      clearTimeout(timer);
-      send("pty:data", paneId, pending);
-    }
-    if (!quitting) send("pty:exit", paneId);
-  });
-  if (run) setTimeout(() => proc.write(run + "\r"), 50);
 }
 
 // ---------------------------------------------------------------- probes
 // every second: foreground commands; every 3s: cwd, ports, git, running agents
 let ticks = 0;
+const proxied = new Set(); // ssh hosts with browser panes
+let remoteVendors = new Map(); // pane id -> vendors
+
+/** What a terminal runs, from a process table. */
+function describe(pid, table) {
+  const desc = procinfo.descendants(pid, table);
+  const names = new Set();
+  const paneVendors = new Set();
+  for (const d of desc) {
+    const p = table.procs.get(d);
+    if (!p) continue;
+    const [name] = procinfo.programOf(p.args);
+    if (name) names.add(name);
+    const v = procinfo.vendorOf(p.args);
+    if (v) paneVendors.add(v);
+  }
+  return { desc, info: { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors] } };
+}
+
+function onRemoteInfo({ ps, panes }) {
+  if (quitting) return;
+  const table = procinfo.parsePs(ps);
+  const out = { __git: {} };
+  for (const [id, p] of Object.entries(panes)) {
+    out[id] = { ...describe(p.pid, table).info, cwd: p.cwd, ports: p.ports };
+    out.__git[id] = p.branch ? { branch: p.branch, pr: null, ci: null } : null;
+    remoteVendors.set(id, out[id].vendors);
+  }
+  send("procs", out);
+}
+
 async function tick() {
   ticks++;
-  if (!win || quitting || !ptys.size) return;
+  if (!win || quitting) return;
+  remotes.askInfo();
+  remoteVendors = new Map([...remoteVendors].filter(([id]) => remotes.has(id)));
+  if (!ptys.pids().length && !remoteVendors.size && !runningVendors.size) return;
   const table = await procinfo.psTable();
   const panes = {};
-  const vendors = new Set();
+  const vendors = new Set([...remoteVendors.values()].flat());
   const slow = ticks % 3 === 1 || forceSlow;
   forceSlow = false;
-  const shells = [...ptys].map(([id, { pid }]) => [id, pid]);
+  const shells = ptys.pids();
   const cwdMap = slow ? await procinfo.cwds(shells.map(([, pid]) => pid)) : null;
   const allPids = [];
   const mine = {};
   for (const [id, pid] of shells) {
-    const desc = procinfo.descendants(pid, table);
+    const { desc, info } = describe(pid, table);
     mine[id] = desc;
     allPids.push(...desc);
-    const names = new Set();
-    const paneVendors = new Set();
-    for (const d of desc) {
-      const p = table.procs.get(d);
-      if (!p) continue;
-      const [name] = procinfo.programOf(p.args);
-      if (name) names.add(name);
-      const v = procinfo.vendorOf(p.args);
-      if (v) {
-        paneVendors.add(v);
-        vendors.add(v);
-      }
-    }
-    panes[id] = { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors] };
+    info.vendors.forEach((v) => vendors.add(v));
+    panes[id] = info;
     if (cwdMap && cwdMap.has(pid)) panes[id].cwd = cwdMap.get(pid);
   }
   if (slow) {
     // sockets Maeve itself holds (e.g. a debugging port) can leak into a pane's shell:
     // those are not the pane's
-    const ports = await procinfo.listeningPorts([...allPids, process.pid]);
-    const inherited = new Set(ports.get(process.pid) || []);
+    const own = [process.pid, ...[...ptys.keepers].map((k) => k.pid)];
+    const ports = await procinfo.listeningPorts([...allPids, ...own]);
+    const inherited = new Set(own.flatMap((pid) => ports.get(pid) || []));
     gitByPane = {};
     for (const [id] of shells) {
       const ps = new Set();
@@ -419,11 +488,37 @@ function settingsState() {
   };
 }
 
+function runCommand(cmd, arg) {
+  if (cmd !== "quit-stop") return send("command", cmd, arg);
+  stopOnQuit = true;
+  requestSaveThenQuit();
+}
+
+/** The menu's shortcuts, and the one that works everywhere. */
+function applyKeys() {
+  Menu.setApplicationMenu(buildMenu(runCommand, settings.values.shortcuts));
+  globalShortcut.unregisterAll();
+  const everywhere = settings.values["global-shortcut"];
+  try {
+    if (everywhere && !globalShortcut.register(everywhere, toggleWindow)) console.error(`maeve: ${everywhere} is taken by another program`);
+  } catch (e) {
+    console.error(`maeve: global-shortcut: ${e.message}`);
+  }
+}
+
+function toggleWindow() {
+  if (!win) return;
+  if (win.isVisible() && win.isFocused()) win.hide();
+  else raise();
+}
+
 function reloadSettings() {
   const next = settingsFile.load(SETTINGS_FILE);
   if (same(next, settings)) return;
   const usageChanged = next.values["usage-period"] !== settings.values["usage-period"];
+  const keysChanged = ["shortcuts", "global-shortcut"].some((k) => next.values[k] !== settings.values[k]);
   settings = next;
+  if (keysChanged) applyKeys();
   forceSlow = true;
   send("settings:changed", settingsState());
   if (usageChanged) sendUsage();
@@ -434,7 +529,7 @@ function startSettings(saved) {
     // themes chosen before there was a settings file
     const t = saved?.theme || {};
     settingsFile.ensure(SETTINGS_FILE, {
-      ...(["system", "light"].includes(t.appearance) ? { appearance: t.appearance } : {}),
+      ...fromAppearance(t.appearance, typeof t.dark === "string" ? t.dark : undefined, typeof t.light === "string" ? t.light : undefined),
       ...(typeof t.dark === "string" ? { "dark-theme": t.dark } : {}),
       ...(typeof t.light === "string" ? { "light-theme": t.light } : {}),
     });
@@ -447,11 +542,28 @@ function startSettings(saved) {
 }
 
 // ---------------------------------------------------------------- ipc
+/** Keep something without a file of its own in one, so that it can be typed as a path. */
+function saveDrop(name, bytes) {
+  const dir = path.join(RUNTIME_DIR, "dropped");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const safe = path.basename(String(name || "file")).replace(/[^\w.-]/g, "_").replace(/^\.+/, "").slice(-80) || "file";
+  const file = path.join(fs.mkdtempSync(path.join(dir, "d-")), safe);
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  return file;
+}
+
 function wireIpc() {
   ipcMain.handle("session:load", () => {
     const data = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
-    return data ? session.withRestoreCommands(data) : null;
+    // terminals still running that no saved workspace claims (a crash before the save)
+    const lost = session.unclaimed(data, ptys.adopted());
+    return data || lost.length ? session.withRestoreCommands(session.withRecovered(data, lost)) : null;
   });
+  ipcMain.on("sock:reply", (_e, n, result) => {
+    asked.get(n)?.(result);
+    asked.delete(n);
+  });
+  ipcMain.on("session:restored", readMissed);
   ipcMain.on("session:save", (_e, data) => writeSession(data));
   ipcMain.on("session:final", (_e, data) => {
     writeSession(data);
@@ -465,22 +577,30 @@ function wireIpc() {
     openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
-  ipcMain.on("pty:write", (_e, id, data) => ptys.get(id)?.proc.write(data));
-  ipcMain.on("pty:resize", (_e, id, cols, rows) => {
+  ipcMain.on("pty:write", (_e, id, data) => (remotes.has(id) ? remotes : ptys).write(id, data));
+  ipcMain.on("pty:resize", (_e, id, cols, rows) => (remotes.has(id) ? remotes : ptys).resize(id, cols, rows));
+  ipcMain.on("pty:hangup", (_e, id) => {
+    if (remotes.has(id)) remotes.hangup(id);
+    else if (!ptys.hangup(id)) send("pty:exit", id);
+  });
+  ipcMain.on("remote:retry", (_e, host) => remotes.retry(host));
+  ipcMain.handle("remote:hosts", () => knownHosts());
+  ipcMain.handle("remote:upload", async (_e, id, file) => {
     try {
-      ptys.get(id)?.proc.resize(Math.max(cols, 2), Math.max(rows, 1));
-    } catch {
-      /* exited */
+      if (!remotes.has(id)) throw new Error("that terminal is gone");
+      return { ok: await remotes.byPane.get(id).upload(file) };
+    } catch (e) {
+      return { error: e.message };
     }
   });
-  ipcMain.on("pty:hangup", (_e, id) => {
-    const p = ptys.get(id);
-    if (!p) return send("pty:exit", id);
-    try {
-      process.kill(p.pid, "SIGHUP");
-    } catch {
-      send("pty:exit", id);
-    }
+  ipcMain.handle("browser:through", (_e, host) => {
+    proxied.add(host);
+    return browser.through(host, remotes.host(host).proxy);
+  });
+  // a picture on the clipboard, as a file; null when there is none
+  ipcMain.handle("clipboard:image", () => {
+    const img = clipboard.readImage();
+    return img.isEmpty() ? null : saveDrop("clipboard.png", img.toPNG());
   });
   ipcMain.handle("menu:popup", (_e, items) => new Promise((resolve) => {
     let chosen = null;
@@ -491,6 +611,13 @@ function wireIpc() {
     }));
     Menu.buildFromTemplate(toTemplate(items)).popup({ window: win, callback: () => setTimeout(() => resolve(chosen), 0) });
   }));
+  ipcMain.handle("browser:drive", async (_e, id, op, args, timeout) => {
+    try {
+      return { ok: await browser.drive(id, op, args, timeout || 30) };
+    } catch (e) {
+      return { error: e.message };
+    }
+  });
   ipcMain.on("notify", (_e, { title, body, paneId }) => {
     if (!settings.values["desktop-notifications"] || !Notification.isSupported()) return;
     const n = new Notification({ title, body, silent: !settings.values["notification-sound"] });
@@ -516,14 +643,7 @@ function wireIpc() {
     }
   });
   // something dropped on a terminal that isn't a file on disk, e.g. from a web page
-  ipcMain.handle("drop:save", (_e, name, bytes) => {
-    const dir = path.join(RUNTIME_DIR, "dropped");
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const safe = path.basename(String(name || "file")).replace(/[^\w.-]/g, "_").replace(/^\.+/, "").slice(-80) || "file";
-    const file = path.join(fs.mkdtempSync(path.join(dir, "d-")), safe);
-    fs.writeFileSync(file, bytes, { mode: 0o600 });
-    return file;
-  });
+  ipcMain.handle("drop:save", (_e, name, bytes) => saveDrop(name, bytes));
   ipcMain.on("usage:refresh", () => sendUsage());
   ipcMain.handle("settings:get", settingsState);
   ipcMain.handle("settings:set", (_e, changes) => {
@@ -540,6 +660,17 @@ function wireIpc() {
   ipcMain.on("theme:appearance", (_e, mode) => {
     if (["system", "light", "dark"].includes(mode) && nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
   });
+  const outcome = (fn) => async (_e, ...args) => {
+    try {
+      return { ok: await fn(...args) };
+    } catch (e) {
+      return { error: e.message };
+    }
+  };
+  ipcMain.handle("git:changes", outcome((dir, since) => review.changes(String(dir), since)));
+  ipcMain.handle("git:worktree", outcome((dir, branch) => review.worktree(String(dir), String(branch))));
+  ipcMain.handle("commands:custom", (_e, dir) => review.customCommands(path.join(path.dirname(SETTINGS_FILE), "commands"), dir));
+  ipcMain.on("command:run", (_e, cmd) => runCommand(cmd));
   ipcMain.on("theme:bg", (_e, color) => {
     if (!IS_MAC && win && /^#[0-9a-f]{6}$/i.test(color)) win.setBackgroundColor(color);
   });
@@ -551,20 +682,16 @@ if (RELAUNCHING) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  });
-  app.whenReady().then(() => {
+  app.on("second-instance", raise);
+  app.whenReady().then(async () => {
     installRuntime();
+    wirePtys();
     serve();
     wireIpc();
-    Menu.setApplicationMenu(buildMenu((cmd, arg) => send("command", cmd, arg)));
     const saved = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
     startSettings(saved);
-    nativeTheme.themeSource = settings.values.appearance;
+    applyKeys();
+    await ptys.start().catch((e) => console.error("maeve: terminals:", e.message));
     createWindow(saved);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);
@@ -579,6 +706,7 @@ if (RELAUNCHING) {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => requestSaveThenQuit());
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
+    remotes.close();
     for (const sock of [SOCK, legacyServing ? LEGACY_SOCK : null]) {
       try {
         if (sock) fs.unlinkSync(sock);

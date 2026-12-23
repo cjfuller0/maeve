@@ -4,11 +4,26 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 
 - **Workspaces** in a sidebar, optionally in coloured, collapsible **groups** (a workspace
   doesn't need a group: drag it to *No group* or use *Remove from Group*).
-- **Split panes** in any workspace.
+- **Split panes** and **tabs** in any workspace, with a small **live preview** of each
+  workspace in the sidebar.
+- **Nothing stops when Maeve does**: terminals live in a small background process, so agents
+  carry on when you quit, update or crash Maeve, and are back when it opens. (*Quit and Stop
+  Everything* ends them; so does turning off `keep-running`.)
+- **SSH workspaces**: terminals on a server keep running when the connection drops, and catch
+  up when it returns. Pages open there see the server's `localhost`, and dropped or pasted
+  pictures are copied over. The server only needs Python 3; nothing is installed.
+- **Browser pane** beside the terminals: click a listening port to open it. Agents can read
+  and drive the page with `maeve browser`.
+- **Review pane**: what changed in the repository, live. Click a line to comment, and send
+  the comments to the agent.
+- **Git worktrees**: a workspace on a branch in a folder of its own, in one step.
+- **Command palette**, with your own commands and each project's.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
   through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
   Each agent's vendor logo shows next to its workspace.
+- **Answer from the notifications panel**: it shows what an agent asks, with the choices, and
+  takes your reply without leaving the workspace you are in.
 - **Notifications** when an agent needs you: a ring around the pane, the bell panel, the
   Dock badge on macOS, and a system notification when Maeve isn't focused.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
@@ -60,6 +75,10 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | | macOS | Linux |
 |---|---|---|
 | New workspace | ⌘T | Ctrl+Shift+T |
+| New tab; next / previous | ⌘⇧O; Ctrl+PageDown / PageUp | Ctrl+Shift+O; Ctrl+PageDown / PageUp |
+| Command palette | ⌘⇧P | Ctrl+Shift+P |
+| New SSH workspace / worktree | ⌘⇧S / ⌘⇧Y | Ctrl+Shift+S / Y |
+| Browser / review changes | ⌘⇧L / ⌘⇧J | Ctrl+Shift+L / J |
 | Split right / down | ⌘D / ⌘⇧D | Ctrl+Shift+D / Ctrl+Shift+E |
 | Close pane | ⌘W | Ctrl+Shift+W |
 | Workspace 1–9 (9 = last) | ⌘1–9 | Alt+1–9 |
@@ -76,6 +95,10 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
 
+Change any of them with the `shortcuts` setting, e.g. `shortcuts = split-right: Ctrl+Alt+S, find: none`;
+`maeve config keys` lists the names. `global-shortcut` shows or hides Maeve from any app; on
+Wayland, bind `maeve toggle` in your desktop's settings instead.
+
 Shift+Enter sends a newline to Claude Code, Codex and similar agents. On macOS, Option is Meta.
 
 ## The `maeve` command
@@ -84,7 +107,10 @@ Inside Maeve's terminals:
 
 ```
 maeve notify [--title T] [BODY]           flag this pane
-maeve new [--name N] [--group G] [--cwd DIR] [CMD...]
+maeve new [--name N] [--group G] [--cwd DIR] [--background] [CMD...]
+maeve ssh [USER@]HOST [CMD...]            a workspace on a server
+maeve worktree BRANCH [CMD...]            a workspace on a branch, in its own git worktree
+maeve toggle                              show or hide Maeve
 maeve rename NAME
 maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
 maeve clear-status KEY
@@ -94,11 +120,41 @@ maeve clear-log
 maeve theme                               open the theme picker
 maeve theme list [--dark|--light]
 maeve theme set NAME | --dark NAME --light NAME
-maeve theme appearance system|light|dark
+maeve theme match on|off                  match the system's dark or light mode
 maeve config                              where the settings file is, and what you changed
 maeve config edit                         open it in $EDITOR
 maeve config list | path | get KEY | set KEY VALUE | reset KEY
 ```
+
+### Agents running agents
+
+These work on any pane, by the id that `new`, `tab` and `split` print, or by workspace name:
+
+```sh
+pane=$(maeve split right claude)              # or: maeve tab CMD
+maeve send $pane "Write tests for parser.js"
+maeve wait $pane                              # until it's idle (exit code 3: it asks something)
+maeve read $pane --lines 50
+maeve key $pane down enter                    # answer a menu
+maeve list --json                             # every pane, its state and its question
+maeve close $pane
+```
+
+And a page beside the terminal:
+
+```sh
+maeve browser open 3000
+maeve browser snapshot                        # the page as text, with refs: button "Save" [e4]
+maeve browser click e4                        # or a CSS selector
+maeve browser fill e2 "some text"
+maeve browser wait "Saved"
+maeve browser screenshot page.png             # also: console, eval JS, cdp METHOD JSON
+```
+
+### Your own commands
+
+Lines of `Name = command` in `~/.config/maeve/commands`, or in a project's `.maeve/commands`,
+show in the command palette and run in a new tab.
 
 Terminal escape sequences work too: OSC 9;4 progress, OSC 9 and OSC 777 notifications.
 
@@ -122,9 +178,10 @@ be a symlink into a dotfiles repository.
 The palette button in the top bar (or View → Themes…) opens a picker with live preview:
 Ghostty's whole collection of 800+ themes, the set cmux offers, plus Maeve's own. Those
 marked ✦ dress the window as well as the terminal: Northern Lights, Neon Sunset,
-Phosphor, Amber CRT, Glass, Paper, Firelight and Spectrum. Like cmux, the appearance can
-follow the system, with one theme for dark and one for light. To refresh the Ghostty set,
-run `node scripts/ghostty-themes.js [THEMES_DIR]`.
+Phosphor, Amber CRT, Glass, Paper, Firelight and Spectrum. The window and its menus are dark
+or light as the theme is. Turn on **Match system** to have a dark and a light theme instead,
+switching when the system does. To refresh the Ghostty set, run
+`node scripts/ghostty-themes.js [THEMES_DIR]`.
 
 ## Usage panel: where the numbers come from
 

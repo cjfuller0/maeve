@@ -6,27 +6,31 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { el, newId } from "./util.js";
-import { acceptDrops } from "./drop.js";
+import { acceptDrops, pasteImage } from "./drop.js";
+import { pressed } from "../shared/keys.js";
 import { agentActivity } from "../shared/activity.js";
+import { readQuestion } from "../shared/question.js";
 
 const api = window.maeve;
 
 export class Pane {
-  constructor(ws, { id, cwd, run, claude }, app) {
+  constructor(ws, { id, cwd, run, claude, status }, app) {
     this.ws = ws;
     this.app = app;
     this.id = /^[0-9a-f]{12}$/.test(id || "") ? id : newId();
-    this.startCwd = cwd || app.env.home;
+    this.startCwd = cwd || (ws.ssh ? "~" : app.env.home);
     this.curCwd = this.startCwd;
     this.run = run || null;
     this.claude = claude || null; // Claude Code session id, for restore
     this.status = {}; // key -> {value, icon, color, priority, owner}
     this.osc = null; // {state, pct} from OSC 9;4
+    this.asking = null; // {question, text, t}: what its agent is waiting for
     this.fg = null;
     this.procs = [];
     this.vendors = [];
     this.unreadAt = 0;
     this.title = "";
+    this.savedStatus = status || null; // good again if the terminal turns out to be still running
     this.spawned = false;
 
     this.el = el("div.pane");
@@ -51,12 +55,17 @@ export class Pane {
     this.search = new SearchAddon();
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.search);
-    this.term.loadAddon(new WebLinksAddon((_e, url) => api.openExternal(url)));
+    this.term.loadAddon(new WebLinksAddon((e, url) => {
+      if (app.settings["link-click"] === "modifier" && !(mac ? e.metaKey : e.ctrlKey)) return;
+      if (app.settings["open-links-in"] === "maeve") app.openBrowser(url, this.ws);
+      else api.openExternal(url);
+    }));
     const uni = new Unicode11Addon();
     this.term.loadAddon(uni);
     this.term.unicode.activeVersion = "11";
 
-    this.term.onData((d) => api.write(this.id, d));
+    // old output played back can hold questions to the terminal, answered long ago
+    this.term.onData((d) => this.replaying || api.write(this.id, d));
     this.term.onBinary((d) => api.write(this.id, d));
     this.term.onBell(() => app.settings["notify-on-bell"] && app.notify(this, "", "Bell"));
     // copy on select, once the selection settles (not for matches the find bar selects)
@@ -93,6 +102,13 @@ export class Pane {
       if (e.type !== "keydown") return true;
       // the app's shortcuts: Cmd on macOS, Ctrl+Shift on Linux
       if (mac ? e.metaKey : e.ctrlKey && e.shiftKey) return false;
+      if (app.keys.some((k) => pressed(e, k))) return false;
+      // a picture on this computer's clipboard is out of reach for an agent on a server
+      if (this.ws.ssh && e.key.toLowerCase() === "v" && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        pasteImage(this, app).then((had) => had || api.write(this.id, "\x16"));
+        return false;
+      }
       // Shift+Enter: newline in Claude Code, Codex and friends
       if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         api.write(this.id, "\x1b\r");
@@ -120,7 +136,7 @@ export class Pane {
     this.refit();
     if (!this.spawned) {
       this.spawned = true;
-      api.spawn({ paneId: this.id, cwd: this.startCwd, run: this.run, cols: this.term.cols, rows: this.term.rows });
+      api.spawn({ paneId: this.id, ssh: this.ws.ssh, cwd: this.startCwd, run: this.run, cols: this.term.cols, rows: this.term.rows });
     }
   }
 
@@ -160,6 +176,69 @@ export class Pane {
     return this.curCwd || this.startCwd;
   }
 
+  /** The question on its live screen (not where the user scrolled to), or null. */
+  readQuestion() {
+    const buf = this.term.buffer.active;
+    return readQuestion(Array.from({ length: this.term.rows }, (_, y) => buf.getLine(buf.baseY + y)?.translateToString(true) || ""));
+  }
+
+  /** It got its answer: don't wait for the next look at the screen to say so. */
+  answered() {
+    this.asking = null;
+    const st = this.status.claude;
+    if (st?.color === "orange") this.status.claude = { ...st, value: "Running", color: "green", icon: "spinner" };
+  }
+
+  output(data, replay) {
+    this.lastOutput = Date.now();
+    if (replay) {
+      this.replaying = (this.replaying || 0) + 1;
+      this.term.reset();
+      this.term.write(data, () => this.replaying--);
+      return;
+    }
+    if (this.app.settings["keep-last-screen"]) return this.keepScreens(data);
+    this.term.write(data);
+  }
+
+  /** Write output, but when a program leaves the alternate screen, put its last picture into
+   * the scrollback. What follows has to wait until the picture has been taken. */
+  keepScreens(data) {
+    if (this.held) return void (this.held += data);
+    const m = /\x1b\[\?(1049|1047|47)l/.exec(data);
+    if (!m) return this.term.write(data);
+    const rest = data.slice(m.index + m[0].length);
+    this.held = rest || "\x1b[m"; // never empty: that would say nothing is held
+    this.term.write(data.slice(0, m.index), () => {
+      const alt = this.term.buffer.active.type === "alternate";
+      const lines = alt ? this.text().split("\n") : [];
+      const now = this.held;
+      this.held = null;
+      this.term.write(m[0] + (lines.join("").trim() ? `\r\x1b[2m${lines.join("\r\n")}\x1b[0m\r\n` : ""));
+      this.keepScreens(now);
+    });
+  }
+
+  input(data) {
+    api.write(this.id, data);
+  }
+
+  /** The screen's text and up to n lines of scrollback above it, long lines rejoined. */
+  text(n = 0) {
+    const buf = this.term.buffer.active;
+    const out = [];
+    for (let y = Math.max(0, buf.baseY - n); y < buf.baseY + this.term.rows; y++) {
+      const line = buf.getLine(y);
+      if (!line) continue;
+      const more = buf.getLine(y + 1)?.isWrapped;
+      const s = line.translateToString(!more);
+      if (line.isWrapped && out.length) out[out.length - 1] += s;
+      else out.push(s);
+    }
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    return out.join("\n");
+  }
+
   /** The text on screen right now, for the sidebar's hover preview. */
   snapshot(maxLines = 24, maxCols = 100) {
     const buf = this.term.buffer.active;
@@ -175,6 +254,33 @@ export class Pane {
    * or Codex's "Working", read off the screen; null when there's none. */
   activity() {
     return agentActivity(this.snapshot(40, 200).split("\n"));
+  }
+
+  /** The connection to its server: covers the terminal's foot while there is none. */
+  remoteState({ state, error, retryAt }) {
+    this.$link?.remove();
+    this.$link = null;
+    if (state === "connected") return;
+    const text = el("span");
+    const say = () => {
+      const s = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+      text.textContent = state === "connecting" ? `Connecting to ${this.ws.ssh}…`
+        : state === "failed" ? `Can't connect: ${error}` : `Not connected to ${this.ws.ssh} (${error}). What runs there goes on. Trying again in ${s}s`;
+    };
+    say();
+    this.$link = el("div.link-note", { role: "status" }, state === "connecting" ? el("span.spinner") : null, text,
+      state === "connecting" ? null : el("button.set-btn", { text: "Connect now", on: { click: () => api.remoteRetry(this.ws.ssh) } }));
+    this.el.append(this.$link);
+    if (state === "waiting") {
+      const note = this.$link;
+      const t = setInterval(() => (note.isConnected ? say() : clearInterval(t)), 1000);
+    }
+  }
+
+  /** Its shell is up; resumed: it was running all along, while Maeve was closed. */
+  started({ resumed }) {
+    if (resumed && this.savedStatus) this.status = { ...this.savedStatus, ...this.status };
+    this.savedStatus = null;
   }
 
   hangup() {

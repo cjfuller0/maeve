@@ -30,10 +30,27 @@ test("themes are found whatever the case; unknown ones fall back", () => {
   assert.equal(themes.getTheme(themes.DEFAULT_LIGHT).dark, false);
 });
 
+test("one theme, or a pair that only takes its own kind", () => {
+  const { defaults } = require("../src/shared/settings");
+  const read = (v) => themes.readThemes({ ...defaults(), ...v });
+  assert.deepEqual(read({}), { cfg: { match: false, theme: "Maeve Dark", dark: "Maeve Dark", light: "Maeve Light" }, problems: [] });
+  assert.equal(read({ theme: "paper" }).cfg.theme, "Paper");
+  const bad = read({ "dark-theme": "Paper", "light-theme": "nope" });
+  assert.deepEqual([bad.cfg.dark, bad.cfg.light], ["Maeve Dark", "Maeve Light"]);
+  assert.match(bad.problems.join("\n"), /dark-theme: Paper is a light theme\nlight-theme: there is no theme called "nope"/);
+
+  // matching the system keeps the theme in use, but not over one already picked
+  const on = themes.withMatch(read({ theme: "Paper" }).cfg, true);
+  assert.deepEqual(on, { match: true, theme: "Paper", dark: "Maeve Dark", light: "Paper" });
+  assert.equal(themes.withMatch(read({ theme: "Nord", "dark-theme": "Dracula" }).cfg, true).dark, "Dracula");
+  assert.equal(themes.withMatch(on, false).theme, "Paper");
+});
+
 test("the CLI, which reads the theme files itself, agrees with the app", () => {
   const plain = (l) => l.map(({ name, dark }) => `${name} ${dark}`).sort();
   assert.deepEqual(plain(themeNames()), plain(themes.listThemes()));
   assert.throws(() => checkTheme("catppuccin", themeNames()), /did you mean: .*Mocha/);
+  assert.throws(() => checkTheme("Paper", themeNames(), "dark"), /Paper is a light theme/);
 });
 
 test("a dropped path is one word to the shell, exactly as it was", () => {

@@ -61,7 +61,7 @@ test("settings from the window, the file and the CLI; vendors compared", { timeo
   assert.match(fs.readFileSync(conf, "utf8"), /^font-size = 17$/m);
 
   // an edit to the file shows up in the app, mistakes and all
-  fs.appendFileSync(conf, "scrollback = 1234\ndark-theme = Dracula\nfont-colour = red\n");
+  fs.appendFileSync(conf, "scrollback = 1234\ntheme = Dracula\nfont-colour = red\n");
   await until(() => window.__maeve.cur.panes[0].term.options.scrollback === 1234 && window.__maeve.theme.name === "Dracula");
   await until(() => /Line \d+: unknown setting "font-colour"/.test(document.querySelector(".set-body")?.textContent || ""));
   await shot("settings-problem");
@@ -71,12 +71,60 @@ test("settings from the window, the file and the CLI; vendors compared", { timeo
   // the CLI, in a pane
   await type(win, "maeve config set usage-period 24h && maeve config get usage-period\r");
   await waitForText(win, /saved in/);
-  await until(() => /Claude\s*300k\s*100%/.test(document.querySelector(".usage").textContent));
+  await until(() => /Claude\s*300k/.test(document.querySelector(".usage").textContent));
+  // one vendor has all the tokens, so there are no shares to show
+  assert.equal(await win.evaluate(() => document.querySelectorAll(".usage-pct, .usage-share").length), 0);
 
   // a theme picked in the picker lands in the file
-  await win.evaluate(() => window.__maeve.setThemeCfg({ ...window.__maeve.themeCfg, dark: "Nord" }));
-  for (let i = 0; i < 50 && !/^dark-theme = Nord$/m.test(fs.readFileSync(conf, "utf8")); i++) await new Promise((r) => setTimeout(r, 100));
-  assert.match(fs.readFileSync(conf, "utf8"), /^dark-theme = Nord$/m);
+  const inFile = async (re) => {
+    for (let i = 0; i < 50 && !re.test(fs.readFileSync(conf, "utf8")); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(fs.readFileSync(conf, "utf8"), re);
+  };
+  const theme = (name) => until((n) => window.__maeve.theme.name === n, name);
+  const native = () => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource);
+  const pick = async (name) => {
+    await win.fill(".tp-search", name);
+    await win.press(".tp-search", "Enter");
+  };
+  await win.evaluate(() => window.__maeve.command("themes"));
+  await pick("Paper");
+  await inFile(/^theme = Paper$/m);
+  await theme("Paper");
+  assert.equal(await native(), "light"); // menus go with the theme
+
+  // matching the system: Paper carries over as the light one, and each takes its own kind
+  await win.emulateMedia({ colorScheme: "light" });
+  await win.evaluate(() => window.__maeve.command("themes"));
+  await win.click(".tp-match");
+  await inFile(/^match-system = true$/m);
+  await inFile(/^light-theme = Paper$/m);
+  assert.equal(await native(), "system");
+  await win.fill(".tp-search", "Nord");
+  assert.equal(await win.evaluate(() => window.__maeve.picker.shown.some((t) => t.dark)), false);
+  await win.fill(".tp-search", "");
+  await win.click(".tp-slots button:has-text('Dark:')");
+  await theme("Maeve Dark"); // shown while choosing it
+  await shot("match-system");
+  await win.fill(".tp-search", "Dracula");
+  await win.click(".tp-row:has-text('Dracula')");
+  await inFile(/^dark-theme = Dracula$/m);
+  await theme("Dracula");
+  await win.press(".tp-search", "Enter");
+  await theme("Paper"); // the system is light
+  await win.emulateMedia({ colorScheme: "dark" });
+  await theme("Dracula");
+  await win.emulateMedia({ colorScheme: "light" });
+  await theme("Paper");
+
+  // the CLI: a theme by name stops the matching
+  await win.evaluate(() => window.__maeve.cur.focused.focus());
+  await type(win, "maeve theme set Nord\r");
+  await theme("Nord");
+  await inFile(/^# match-system = false$/m);
+  await win.emulateMedia({ colorScheme: "dark" });
+  await win.emulateMedia({ colorScheme: "light" });
+  await theme("Nord");
+  assert.equal(await native(), "dark");
 
   // edit in a terminal
   await win.evaluate(() => window.__maeve.command("settings"));

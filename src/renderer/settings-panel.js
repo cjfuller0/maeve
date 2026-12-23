@@ -3,6 +3,7 @@
 import { el } from "./util.js";
 import { SETTINGS, format, same } from "../shared/settings.js";
 import { VENDORS } from "./vendors.js";
+import { withMatch } from "./themes.js";
 
 const api = window.maeve;
 
@@ -59,7 +60,11 @@ export class SettingsPanel {
   }
 
   async set(key, value) {
-    const st = await api.setSettings({ [key]: value });
+    const { themeCfg } = this.app;
+    // the theme in use carries over to the pair
+    const pair = key === "match-system" && value ? withMatch(themeCfg, true) : themeCfg;
+    const more = Object.fromEntries(["dark", "light"].filter((k) => pair[k] !== themeCfg[k]).map((k) => [`${k}-theme`, pair[k]]));
+    const st = await api.setSettings({ [key]: value, ...more });
     this.error = st.error;
     this.errorKey = key;
     this.app.applySettings(st);
@@ -75,7 +80,8 @@ export class SettingsPanel {
       rows.push(el("div.set-problem", el("b", { text: "The settings file has mistakes; those lines are ignored:" }),
         problems.map((p) => el("div", { text: `${p.line ? `Line ${p.line}: ` : ""}${p.message}` }))));
     }
-    for (const s of SETTINGS) rows.push(s.section ? el("h2.set-section", { text: s.section }) : this.row(s, st.values[s.key]));
+    const shown = (s) => Object.entries(s.when || {}).every(([k, v]) => st.values[k] === v);
+    for (const s of SETTINGS.filter(shown)) rows.push(s.section ? el("h2.set-section", { text: s.section }) : this.row(s, st.values[s.key]));
     this.$body.replaceChildren(...rows);
   }
 
@@ -119,7 +125,7 @@ export class SettingsPanel {
     if (s.type === "theme") {
       return el("button.set-input", {
         ...label, text: `${value} …`,
-        on: { click: () => { this.close(); this.app.picker.open(s.key === "dark-theme" ? "dark" : "light"); } },
+        on: { click: () => { this.close(); this.app.picker.open(s.kind); } },
       });
     }
     if (s.type === "list") {

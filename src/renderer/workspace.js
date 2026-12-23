@@ -1,11 +1,15 @@
 // A workspace: one sidebar entry holding a tree of split panes.
+// Or several trees: tabs, of which one shows.
 //   node = {split: "h"|"v", ratio, a, b, el} | {pane}
 import { Pane } from "./pane.js";
+import { BrowserPane } from "./browser.js";
+import { ReviewPane } from "./review.js";
 import { el, newId, basename } from "./util.js";
 
 export class Workspace {
-  constructor(app, { layout, cwd, name, run } = {}) {
+  constructor(app, { layout, cwd, name, run, url, ssh } = {}) {
     this.app = app;
+    this.ssh = ssh || null; // the host its terminals and pages are on, if not this one
     this.id = newId();
     this.group = null;
     // tree-style sidebar: a workspace can hold child workspaces
@@ -14,7 +18,6 @@ export class Workspace {
     this.collapsed = false;
     this.name = name || null;
     this.panes = [];
-    this.focused = null;
     this.note = "";
     this.ports = [];
     this.progress = null; // {value, label} from `maeve set-progress`
@@ -23,9 +26,106 @@ export class Workspace {
     this.pr = null;
     this.ci = null; // {state, workflow, detail, url, title}: GitHub Actions for the branch
     this.el = el("div.ws-root");
-    this.root = this._build(layout || { cwd: cwd || app.env.home }, run);
-    this.el.append(this.root.el || this.root.pane.el);
-    this.focused = this.panes[0];
+    this.$tabs = el("div.tab-bar", { role: "tablist" });
+    this.el.append(this.$tabs);
+    this.tabs = [];
+    this.tab = null; // the one that shows: {root, el, focused, name}
+    if (layout?.tabs?.length) {
+      for (const t of layout.tabs) this._addTab(t.layout, null, t.name);
+      this.tab = this.tabs[layout.tab] || this.tabs[0];
+    } else this._addTab(layout || (url ? { browser: url } : { cwd: cwd || (ssh ? "~" : app.env.home) }), run);
+    this.showTab(this.tab, false);
+  }
+
+  // ---- tabs. root and focused are the shown tab's
+  get root() {
+    return this.tab.root;
+  }
+
+  get focused() {
+    return this.tab?.focused || null;
+  }
+
+  /** Focusing a pane shows its tab. */
+  set focused(p) {
+    const t = p && this.tabOf(p);
+    if (!t) return;
+    t.focused = p;
+    if (t !== this.tab) this.showTab(t, false);
+  }
+
+  tabOf(p) {
+    return this.tabs.find((t) => panesIn(t.root).includes(p));
+  }
+
+  _addTab(layout, run, name = null) {
+    const t = { root: this._build(layout, run), el: el("div.tab-body"), focused: null, name };
+    t.el.append(nodeEl(t.root));
+    t.focused = panesIn(t.root)[0];
+    this.tabs.push(t);
+    this.tab ||= t;
+    this.el.append(t.el);
+    return t;
+  }
+
+  newTab({ cwd, run, url, focus = true } = {}) {
+    const from = this.focused;
+    const t = this._addTab(url ? { browser: url } : { cwd: cwd || from?.cwd() }, run);
+    const p = t.focused;
+    this.app.registerPane(p);
+    if (focus) this.showTab(t);
+    p.attach();
+    this.drawTabs();
+    this.app.refreshSoon();
+    this.app.saveSoon();
+    return p;
+  }
+
+  showTab(t, focus = true) {
+    this.tab = t;
+    for (const x of this.tabs) x.el.classList.toggle("on", x === t);
+    this.drawTabs();
+    requestAnimationFrame(() => {
+      for (const p of panesIn(t.root)) p.refit();
+      if (focus && this.app.cur === this) t.focused?.focus();
+    });
+  }
+
+  stepTab(d) {
+    if (this.tabs.length < 2) return;
+    this.showTab(this.tabs[(this.tabs.indexOf(this.tab) + d + this.tabs.length) % this.tabs.length]);
+    this.app.saveSoon();
+  }
+
+  tabTitle(t) {
+    const p = t.focused;
+    // shells set user@host:dir as the title: the same in every tab
+    const title = /^\S+@[\w.-]+:/.test(p.title) ? "" : p.title;
+    return t.name || title || p.fg || basename(p.cwd());
+  }
+
+  /** The row of tabs, there once there are two. */
+  drawTabs() {
+    const many = this.tabs.length > 1;
+    const key = many ? JSON.stringify(this.tabs.map((t) => [this.tabTitle(t), t === this.tab, panesIn(t.root).some((p) => p.unreadAt || p.asking)])) : "";
+    if (key === this._tabKey) return;
+    this._tabKey = key;
+    this.$tabs.classList.toggle("on", many);
+    this.$tabs.replaceChildren(...(many ? this.tabs.map((t) => {
+      const title = this.tabTitle(t);
+      return el(`div.tab${t === this.tab ? ".on" : ""}`, {
+        role: "tab", title, "aria-selected": String(t === this.tab),
+        on: {
+          pointerdown: (e) => e.button === 0 && !e.target.closest("button") && this.showTab(t),
+          auxclick: (e) => e.button === 1 && this.closeTab(t),
+        },
+      }, panesIn(t.root).some((p) => p.unreadAt || p.asking) ? el("span.ws-dot", { text: "●" }) : null, el("span.tab-name", { text: title }),
+      el("button.tab-x", { text: "✕", "aria-label": `Close ${title}`, on: { click: () => this.closeTab(t) } }));
+    }) : []), ...(many ? [el("button.tool.tab-new", { text: "+", title: "New tab", on: { click: () => this.newTab() } })] : []));
+  }
+
+  closeTab(t) {
+    for (const p of panesIn(t.root)) p.hangup();
   }
 
   // ---- layout tree
@@ -37,7 +137,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude }, this.app);
+    const p = node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -51,6 +151,7 @@ export class Workspace {
     handle.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       handle.setPointerCapture(e.pointerId);
+      document.body.classList.add("resizing");
       const r = div.getBoundingClientRect();
       const move = (ev) => {
         const f = n.split === "h" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
@@ -58,6 +159,7 @@ export class Workspace {
         applyRatio(n);
       };
       const up = () => {
+        document.body.classList.remove("resizing");
         handle.removeEventListener("pointermove", move);
         handle.removeEventListener("pointerup", up);
         this.app.saveSoon();
@@ -74,15 +176,19 @@ export class Workspace {
   serialize() {
     const ser = (n) => {
       if (n.split) return { split: n.split, ratio: Math.round(n.ratio * 1000) / 1000, a: ser(n.a), b: ser(n.b) };
+      if (n.pane.serialize) return n.pane.serialize();
       const leaf = { cwd: n.pane.cwd(), id: n.pane.id };
       if (n.pane.claude) leaf.claude = n.pane.claude;
+      if (Object.keys(n.pane.status).length) leaf.status = n.pane.status;
       return leaf;
     };
-    return ser(this.root);
+    if (this.tabs.length === 1) return ser(this.root);
+    return { tabs: this.tabs.map((t) => ({ layout: ser(t.root), ...(t.name ? { name: t.name } : {}) })), tab: this.tabs.indexOf(this.tab) };
   }
 
   /** Parent split of the node holding pane p, and which side it is on. */
-  _find(p, n = this.root, parent = null, side = null) {
+  _find(p, n = this.tabOf(p)?.root, parent = null, side = null) {
+    if (!n) return null;
     if (n.pane === p) return { node: n, parent, side };
     if (n.split) return this._find(p, n.a, n, "a") || this._find(p, n.b, n, "b");
     return null;
@@ -93,11 +199,11 @@ export class Workspace {
   }
 
   // ---- splits
-  split(dir) {
-    const p = this.focused || this.panes[this.panes.length - 1];
+  split(dir, { from, cwd, run, url, review, focus = true } = {}) {
+    const p = from || this.focused || this.panes[this.panes.length - 1];
     const found = this._find(p);
     if (!found) return;
-    const fresh = new Pane(this, { cwd: p.cwd() }, this.app);
+    const fresh = review ? new ReviewPane(this, { dir: review }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
     this.panes.push(fresh);
     this.app.registerPane(fresh);
     const oldEl = nodeEl(found.node);
@@ -106,30 +212,40 @@ export class Workspace {
     const next = oldEl.nextSibling;
     this._mountSplit(n);
     if (found.parent) found.parent[found.side] = n;
-    else this.root = n;
+    else this.tabOf(p).root = n;
     holder.insertBefore(n.el, next);
     fresh.attach();
     requestAnimationFrame(() => {
       p.refit();
-      fresh.focus();
+      fresh.refit();
+      if (focus) fresh.focus();
     });
     this.app.refreshSoon();
     this.app.saveSoon();
+    return fresh;
   }
 
   /** The pane's shell exited: drop it, collapsing its split. */
   closePane(p) {
     const found = this._find(p);
     if (!found) return;
+    const tab = this.tabOf(p);
     this.panes = this.panes.filter((x) => x !== p);
     this.app.forgetPane(p);
     if (!found.parent) {
       p.dispose();
-      this.app.removeWorkspace(this);
+      if (this.tabs.length === 1) return this.app.removeWorkspace(this);
+      const i = this.tabs.indexOf(tab);
+      this.tabs.splice(i, 1);
+      tab.el.remove();
+      if (this.tab === tab) this.showTab(this.tabs[Math.min(i, this.tabs.length - 1)]);
+      this.drawTabs();
+      this.app.refreshSoon();
+      this.app.saveSoon();
       return;
     }
     const sibling = found.side === "a" ? found.parent.b : found.parent.a;
-    const up = this._parentOf(found.parent);
+    const up = this._parentOf(found.parent, tab.root);
     const sibEl = nodeEl(sibling);
     found.parent.el.replaceWith(sibEl);
     // the survivor takes the closed split's place, and its size: the ratio of the split
@@ -138,20 +254,20 @@ export class Workspace {
       up.parent[up.side] = sibling;
       applyRatio(up.parent);
     } else {
-      this.root = sibling;
+      tab.root = sibling;
       sibEl.style.flex = "";
     }
     p.dispose();
-    this.focused = this.panes[this.panes.length - 1];
+    tab.focused = panesIn(tab.root).pop();
     requestAnimationFrame(() => {
-      for (const x of this.panes) x.refit();
-      if (this.app.cur === this) this.focused?.focus();
+      for (const x of panesIn(tab.root)) x.refit();
+      if (this.app.cur === this && this.tab === tab) tab.focused?.focus();
     });
     this.app.refreshSoon();
     this.app.saveSoon();
   }
 
-  _parentOf(target, n = this.root, parent = null, side = null) {
+  _parentOf(target, n, parent = null, side = null) {
     if (n === target) return parent ? { parent, side } : null;
     if (!n.split) return undefined;
     const a = this._parentOf(target, n.a, n, "a");
@@ -171,7 +287,7 @@ export class Workspace {
     const cy = cb.top + cb.height / 2;
     let best = null;
     let bestD = Infinity;
-    for (const p of this.panes) {
+    for (const p of panesIn(this.root)) {
       if (p === cur) continue;
       const b = p.el.getBoundingClientRect();
       if (dx > 0 && b.left < cb.right - 1) continue;
@@ -194,7 +310,9 @@ export class Workspace {
 
   displayName() {
     if (this.name) return this.name;
+    if (this.panes.every((p) => p.kind)) return (this.focused || this.panes[0])?.title || "Browser";
     const cwd = (this.focused || this.panes[0])?.cwd();
+    if (this.ssh) return `${/^(~|\/root|\/(home|Users)\/[^/]+)$/.test(cwd) ? "" : `${basename(cwd)} · `}${this.ssh}`;
     return cwd && cwd !== this.app.env.home ? basename(cwd) : "~";
   }
 
@@ -215,6 +333,11 @@ export class Workspace {
 
 function clamp(f) {
   return Math.min(0.9, Math.max(0.1, Number.isFinite(f) ? f : 0.5));
+}
+
+/** A tree's panes, in order. */
+function panesIn(n) {
+  return n.split ? [...panesIn(n.a), ...panesIn(n.b)] : [n.pane];
 }
 
 function nodeEl(n) {
