@@ -25,7 +25,8 @@ test("panes are arranged, moved and zoomed; attach from another terminal", { tim
   assert.deepEqual(await tree(), [["h", "a", "b"]]);
 
   // moving and arranging keeps what runs
-  await win.evaluate((i) => window.maeve.write(i, "x=still\r"), me);
+  // (a short prompt: bash draws one that wraps over the line above when its pane is resized)
+  await win.evaluate((i) => window.maeve.write(i, "PS1='$ '; x=still\r"), me);
   const d = await maeve("split", "down");
   const id = { a: me, b, d };
   await maeve("swap", id.a, id.b);
