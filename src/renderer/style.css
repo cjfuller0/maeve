@@ -398,6 +398,7 @@ body.at-right { flex-direction: row-reverse; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .dlg-ok { border-color: var(--ring); }
 .files .fl-body { flex: 1; min-height: 0; display: flex; }
+.pane.files { container-type: inline-size; }
 .fl-tree { flex: 0 0 34%; max-width: 280px; min-width: 110px; overflow: auto; padding: 4px 0; border-right: 1px solid var(--line); outline: none; font-size: 12.5px; }
 .fl-row { display: flex; gap: 4px; padding: 2px 8px; white-space: nowrap; cursor: default; }
 .fl-row > span:last-child { overflow: hidden; text-overflow: ellipsis; }
@@ -745,4 +746,11 @@ body[data-fx="prism"] .ws-row.selected { background: linear-gradient(90deg, rgba
 
 @media (prefers-reduced-motion: reduce) {
   body[data-fx]::before, body[data-fx]::after, body[data-fx] .pane::before, body[data-fx] .pane::after { animation: none !important; }
+}
+/* a narrow files pane: the tree above the file, not beside it */
+@container (max-width: 380px) {
+  .files .fl-body { flex-direction: column; }
+  .fl-tree { flex: 0 0 28%; max-width: none; min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .fl-edit { min-height: 0; }
+  .md { padding: 12px 14px 30px; }
 }

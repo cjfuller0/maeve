@@ -102,6 +102,14 @@ test("markdown, diagrams and pictures in the files pane", { timeout: 60_000 }, a
   await win.click(".md a >> text=other");
   await win.waitForSelector(".md h1 >> text=Other page");
 
+  // in a narrow pane the tree is above the page, which keeps its width
+  const room = () => win.evaluate(() => { const [t, m, f] = [".fl-tree", ".md", ".files"].map((c) => document.querySelector(c).getBoundingClientRect()); return [m.width / f.width > 0.9, t.bottom <= m.top + 1, m.height > 100]; });
+  assert.deepEqual((await room()).slice(0, 2), [false, false]);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700));
+  await win.waitForFunction(() => document.querySelector(".files").offsetWidth < 380);
+  assert.deepEqual(await room(), [true, true, true]);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1300, 850));
+
   // pictures; a line in a Markdown file is a line in its source
   await open(at("sub", "dot.png"));
   await win.waitForSelector(".media-size >> text=2 × 3");
