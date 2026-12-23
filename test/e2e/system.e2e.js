@@ -12,7 +12,7 @@ test("system monitor: CPU always, GPU while a local model runs, off by setting",
   const { app, win } = await launch(dirs);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1180, 800));
   const until = (fn) => win.waitForFunction(fn, null, { timeout: 15_000 });
-  await until(() => /CPU.*\d+%.*Mem.*GB/.test(document.querySelector(".sys").textContent));
+  await until(() => /CPU.*\d+%.*RAM.*GB/.test(document.querySelector(".sys").textContent));
   assert.equal(await win.evaluate(() => document.querySelector(".sys").nextElementSibling.className), "usage");
 
   // the GPU as well, where there is one that can be read (not on a CI machine)

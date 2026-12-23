@@ -76,7 +76,7 @@ export class SystemPanel {
     const d = m.data;
     const up = !m.host || link === "connected";
     return el("div.sys-line", this.name(m),
-      el("span.sys-brief", { text: !up ? "not connected" : !d || d.cpu.load === null ? "…" : `CPU ${pct(d.cpu.load)}${d.mem ? ` · Mem ${pct(d.mem.used / d.mem.total)}` : ""}`,
+      el("span.sys-brief", { text: !up ? "not connected" : !d || d.cpu.load === null ? "…" : `CPU ${pct(d.cpu.load)}${d.mem ? ` · RAM ${pct(d.mem.used / d.mem.total)}` : ""}`,
         title: up && d ? `${threads(d.cpu)}${d.mem ? `, ${gb(d.mem.used)} of ${gb(d.mem.total)} GB in use` : ""}` : "" }));
   }
 
@@ -92,14 +92,14 @@ export class SystemPanel {
       this.graph(m.cpu, "CPU load over the last few minutes"),
       el("div.sys-cores", { role: "img", "aria-label": `Load per thread: ${cores.map(pct).join(", ")}`, title: cores.map((c, i) => `${i}: ${pct(c)}`).join("   ") },
         cores.map((c) => el("span", el("i", { style: { height: `${Math.max(6, c * 100)}%`, background: heat(c) } })))),
-      d.mem ? this.meter("Mem", d.mem.used, d.mem.total) : null,
+      d.mem ? this.meter("RAM", d.mem.used, d.mem.total) : null,
     ].filter(Boolean);
     if (d.gpus) {
       const what = d.models.join(", ");
       d.gpus.forEach((g, i) => parts.push(el("div.sys-gpu",
         this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
         this.graph(m.gpu.get(`${i} ${g.name}`), `${g.name} load over the last few minutes`),
-        g.memUsed === null ? null : this.meter(g.memTotal ? "VRAM" : "Mem", g.memUsed, g.memTotal))));
+        g.memUsed === null ? null : this.meter(g.memTotal ? "VRAM" : "RAM", g.memUsed, g.memTotal))));
       // nothing to read: worth saying only when a model should be using one
       if (!d.gpus.length && what) {
         parts.push(el("div.sys-gpu", el("div.sys-head", el("span.sys-title", { text: "GPU" }), el("span.sys-what", { text: what })),
