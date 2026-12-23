@@ -75,8 +75,10 @@ test("agents without hooks have a status; muting; own editor, folder, tabs, pane
   // tabs with a name and colour, kept; panes in turn
   await win.dblclick(".tab.on .tab-name");
   await win.fill(".dlg-input", "server");
-  await win.keyboard.press("Enter");
-  await win.waitForFunction(() => document.querySelector(".tab.on .tab-name").textContent === "server");
+  await win.press(".dlg-input", "Enter"); // the new tab's terminal may take the focus late
+  await win.waitForFunction(() => document.querySelector(".tab.on .tab-name")?.textContent === "server", null, { timeout: 10_000 }).catch(async () => {
+    assert.fail(await win.evaluate(() => JSON.stringify([document.querySelector(".tabs")?.textContent, !!document.querySelector(".dlg"), document.activeElement.className, window.__maeve.cur.tabs.map((t) => t.name), window.__maeve.cur.panes.map((p) => p.text(6))])));
+  });
   await win.evaluate(() => { const w = window.__maeve.cur; w.tab.color = "red"; w._tabKey = null; w.drawTabs(); });
   const tabs = await win.evaluate(() => window.__maeve.cur.serialize().tabs[1]);
   assert.deepEqual([tabs.name, tabs.color], ["server", "red"]);

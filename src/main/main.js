@@ -695,11 +695,12 @@ function applyWindowStyle() {
   if (!win) return;
   const on = isDropdown();
   if (on) {
-    // macOS keeps a window within the screen, and its "normal" size is what was asked for
-    normalBounds ||= win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    normalBounds ||= win.getNormalBounds();
     placeDropdown();
   } else if (normalBounds) {
-    win.setBounds(normalBounds);
+    // macOS remembers the size that was asked for, even one larger than the screen
+    const { workArea: a } = screen.getDisplayMatching(normalBounds);
+    win.setBounds({ ...normalBounds, width: Math.min(normalBounds.width, a.width), height: Math.min(normalBounds.height, a.height) });
     normalBounds = null;
   }
   win.setAlwaysOnTop(on);
