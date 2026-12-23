@@ -109,3 +109,45 @@ test("a line longer than one read is still counted", async () => {
   await us.scan();
   assert.equal(us.summary().vendors.claude.total, 7);
 });
+
+test("claude's limits are back after a restart only while they must still be right", async () => {
+  const { h, proj } = home();
+  const file = path.join(h, "limits.json");
+  const who = (id) => fs.writeFileSync(path.join(h, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: id, organizationUuid: "o" } }));
+  const MIN = 60_000;
+  who("me");
+  fs.writeFileSync(path.join(proj, "s.jsonl"), `${claudeLine(1, "a", { output_tokens: 1 })}\n`);
+  const first = new Usage({ home: h, now: () => NOW, file });
+  const rl = (pct) => ({ five_hour: { used_percentage: pct, resets_at: (NOW + 5 * MIN) / 1000 }, seven_day: { used_percentage: 7, resets_at: (NOW + 9000 * MIN) / 1000 } });
+  first.setLimits("claude", rl(41));
+  first.setLimits("claude", rl(42));
+  await first.saving;
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /"me"/);
+  assert.equal(fs.statSync(file).mode & 0o077, 0);
+  // started again so many minutes later: what it shows
+  const later = async (min) => {
+    const us = new Usage({ home: h, now: () => NOW + min * MIN, file });
+    assert.equal(us.summary().vendors.claude.limits, undefined, "not before the logs are read");
+    await us.scan();
+    return us.summary().vendors.claude.limits?.windows.map((w) => [w.label, w.pct]);
+  };
+  assert.deepEqual(await later(1), [["5h", 42], ["7d", 7]]);
+  assert.deepEqual(await later(6), [["7d", 7]], "the 5 hours started again");
+  assert.equal(await later(16), undefined, "too long ago");
+  assert.equal(await later(-1), undefined, "the clock was changed");
+  who("someone else");
+  assert.equal(await later(1), undefined, "another account");
+  fs.rmSync(path.join(h, ".claude.json"));
+  assert.equal(await later(1), undefined, "it can't be told whose");
+  who("me");
+  fs.appendFileSync(path.join(proj, "s.jsonl"), `${claudeLine(-0.5, "b", { output_tokens: 1 })}\n`);
+  assert.equal(await later(1), undefined, "used since");
+  fs.writeFileSync(file, "{");
+  assert.equal(await later(1), undefined, "damaged");
+  // and one on show goes when its time is up
+  let now = NOW;
+  const on = new Usage({ home: h, now: () => now });
+  on.setLimits("claude", rl(42));
+  now += 6 * MIN;
+  assert.deepEqual(on.summary().vendors.claude.limits.windows.map((w) => w.label), ["7d"]);
+});

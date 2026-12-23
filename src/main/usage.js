@@ -13,10 +13,12 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { createHash } = require("crypto");
 
 const HOUR = 3600_000;
 const KEEP_MS = 31 * 24 * HOUR;
 const PIECE = 1 << 20;
+const FRESH_MS = HOUR / 4; // how long limits from before a restart are believed
 
 /** The periods to look at: how long, and how wide the chart's bars are. */
 const PERIODS = {
@@ -27,8 +29,11 @@ const PERIODS = {
 };
 
 class Usage {
-  constructor({ home = os.homedir(), now = () => Date.now() } = {}) {
+  /** file: where to keep Claude's limits for the next start; without it they aren't kept. */
+  constructor({ home = os.homedir(), now = () => Date.now(), file = null } = {}) {
     this.home = home;
+    this.file = file;
+    this.saving = null;
     this.now = now;
     this.files = new Map(); // path -> {offset, size, codexTotal}
     this.events = { claude: [], codex: [] }; // [{t, tokens, session}]
@@ -42,6 +47,8 @@ class Usage {
     for (const f of this._claudeFiles(since)) await this._read(f, '"usage"', (line) => this._claudeLine(line, f));
     for (const f of this._codexFiles(since)) await this._read(f, "token_count", (line, st) => this._codexLine(line, st, f));
     for (const v of Object.keys(this.events)) this.events[v] = this.events[v].filter((e) => e.t >= since);
+    if (!this.restored) this._restore(); // now that the logs say what was used since
+    this.restored = true;
   }
 
   _recent(dir, since, depth) {
@@ -169,7 +176,50 @@ class Usage {
   /** Claude Code statusline JSON (rate_limits), forwarded by `maeve claude-statusline`. */
   setLimits(vendor, rateLimits, t = this.now()) {
     const windows = parseRateLimits(rateLimits);
-    if (windows.length) this.limits[vendor] = { t, windows };
+    if (!windows.length) return;
+    this.limits[vendor] = { t, windows };
+    if (vendor === "claude" && this.file) this.saving = Promise.resolve(this.saving).then(() => this._save());
+  }
+
+  /** Whose limits they are, without saying who; null if that can't be told. */
+  _account() {
+    try {
+      const { accountUuid, organizationUuid } = JSON.parse(fs.readFileSync(path.join(this.home, ".claude.json"), "utf8")).oauthAccount;
+      return accountUuid ? createHash("sha256").update(`${accountUuid} ${organizationUuid}`).digest("hex").slice(0, 16) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async _save() {
+    const l = this.limits.claude;
+    if (l === this.saved) return; // a later one went with the last
+    this.saved = l;
+    try {
+      await fs.promises.writeFile(`${this.file}.new`, JSON.stringify({ ...l, account: this._account() }), { mode: 0o600 });
+      await fs.promises.rename(`${this.file}.new`, this.file);
+    } catch (e) {
+      console.error("maeve: could not keep the usage limits:", e.message);
+    }
+  }
+
+  /** Claude's limits from before a restart, but only while they must still be right: just
+   * read, for this account, and nothing used here since. What another computer uses can't
+   * be seen, so they are never believed for long. */
+  _restore() {
+    if (!this.file || this.limits.claude) return;
+    let l;
+    try {
+      l = JSON.parse(fs.readFileSync(this.file, "utf8"));
+    } catch {
+      return; // none yet
+    }
+    const age = this.now() - l?.t;
+    if (!(age >= 0 && age <= FRESH_MS) || !Array.isArray(l.windows)) return;
+    if (!l.account || l.account !== this._account()) return;
+    if (this.events.claude.some((e) => e.t > l.t)) return;
+    const windows = l.windows.filter((w) => typeof w?.label === "string" && Number.isFinite(w.pct) && w.resetsAt > this.now());
+    if (windows.length) this.limits.claude = { t: l.t, windows };
   }
 
   // ---- summary for the chart
@@ -197,7 +247,8 @@ class Usage {
     }
     for (const [v, l] of Object.entries(this.limits)) {
       vendors[v] = vendors[v] || { bins: new Array(n).fill(0), total: 0, sessions: 0 };
-      vendors[v].limits = l;
+      // one that has started again since is not known any more
+      vendors[v].limits = { ...l, windows: l.windows.filter((w) => !w.resetsAt || w.resetsAt > this.now()) };
     }
     const total = Object.values(vendors).reduce((s, v) => s + v.total, 0);
     for (const v of Object.values(vendors)) v.share = total ? v.total / total : 0;

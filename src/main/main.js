@@ -106,7 +106,7 @@ const ASKPASS = path.join(RUNTIME_DIR, "askpass");
 let fullScreenProgram = false; // the focused pane runs vim or the like
 let menuOpen = false;
 let stopOnQuit = false; // "Quit and Stop Everything"
-const usage = new Usage();
+const usage = new Usage({ file: path.join(app.getPath("userData"), "limits.json") });
 let runningVendors = new Set();
 let forceSlow = false; // a PR or CI lookup finished: refresh git info on the next tick
 const prs = new PRCache(which("gh"), () => (forceSlow = true));
