@@ -2,35 +2,11 @@
 // agent status, and the usage panel.
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
-import { Workspace, panesIn } from "./workspace.js";
+import { Workspace } from "./workspace.js";
 import { UsagePanel } from "./usage.js";
-import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
-import { shortcuts, readKeyList, pressed, numberKeys, IN_BROWSER } from "../shared/keys.js";
-import { readHighlights } from "../shared/highlights.js";
-import { oneLine } from "../shared/text.js";
-import { readSite } from "../shared/tickets.js";
-import { TestRuns, failing, testCommands } from "../shared/tests.js";
-import { NAMES as COLOURS, readColour, readFolderColours, readStatusColours, statusColour } from "../shared/colours.js";
-import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
-import { addThemes, listThemes, getTheme, findTheme, readThemes, withMatch } from "./themes.js";
-import { ThemePicker } from "./theme-picker.js";
-import { ignoreOtherDrops } from "./drop.js";
-import { answer } from "./control.js";
-import { ask } from "./dialog.js";
-import { Holiday } from "./holiday.js";
-import { paneState } from "./control.js";
-import { pasteImage } from "./drop.js";
-import { Mini, miniHeight } from "./mini.js";
-import { Palette } from "./palette.js";
-import { SearchPanel } from "./search.js";
-import { copyMode } from "./copymode.js";
-import { AlertsPanel } from "./alerts.js";
-import { SettingsPanel } from "./settings-panel.js";
-import { same } from "../shared/settings.js";
-import { editorCommand } from "../shared/editor.js";
 
 const api = window.maeve;
 const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
@@ -40,40 +16,20 @@ class Group {
     this.name = name; // null: the ungrouped section at the top, which has no header
     this.color = GROUP_COLORS[color] ? color : "blue";
     this.collapsed = !!collapsed;
-    this.host = undefined; // where its new workspaces run: an ssh host, or null for here
     this.workspaces = [];
   }
-}
-
-const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed, ...(g.host !== undefined ? { host: g.host } : {}) });
-
-function savedWs(ws) {
-  const d = {
-    name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
-    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}), ...(ws.theme ? { theme: ws.theme } : {}), ...(ws.icon ? { icon: ws.icon } : {}), ...(ws.notTickets?.length ? { notTickets: ws.notTickets } : {}),
-  };
-  if (ws.children.length) d.children = ws.children.map(savedWs);
-  if (ws.collapsed) d.collapsed = true;
-  return d;
-}
-
-/** An emoji, or up to two characters. */
-function readIcon(text) {
-  const all = [...new Intl.Segmenter().segment(String(text || "").trim())].map((s) => s.segment);
-  if (!all.length || all[0] === "auto") return null;
-  return /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(all[0]) ? all[0] : all.slice(0, 2).join("");
 }
 
 class App {
   async start() {
     this.env = await api.env();
-    addThemes(this.env.themes);
     const mac = this.env.platform === "darwin";
     document.body.classList.add(mac ? "mac" : "linux");
-    this.settingsState = await api.settings();
-    this.settings = this.settingsState.values;
-    this.highlights = readHighlights(this.settings.highlights).rules || [];
-    this.font = this.fontFromSettings();
+    this.font = {
+      family: this.env.font || (mac ? '"SF Mono", Menlo, Monaco, monospace'
+        : '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace'),
+      size: mac ? 13 : 14,
+    };
     this.fontScale = 1;
     this.groups = [new Group(null)];
     this.cur = null;
@@ -81,38 +37,21 @@ class App {
     this.quitting = false;
     this.winFocused = document.hasFocus();
     this.panesById = new Map();
-    this.links = new Map(); // ssh host -> its connection's state
     this.dragWs = null;
     this.editing = null;
 
-    this.applyChrome();
     this.buildChrome();
-    this.holiday = new Holiday(this);
-    this.holiday.update();
-    this.system = new SystemPanel(this.$system, {
-      hosts: () => new Map(this.allWs().filter((ws) => ws.ssh).map((ws) => [ws.ssh, this.links.get(ws.ssh)?.state || "off"])),
-      current: () => this.cur?.ssh || null,
-    });
-    this.$system.hidden = !this.settings["show-system"];
-    this.usage = new UsagePanel(this.$usage, {
-      setPeriod: (p) => this.changeSettings({ "usage-period": p }),
-      vendors: () => this.settings["usage-vendors"],
-      remote: () => this.allWs().some((ws) => ws.ssh),
-    });
-    this.$usage.hidden = !this.settings["show-usage"];
+    this.usage = new UsagePanel(this.$usage);
     this.wire();
 
     const saved = await api.loadSession();
-    this.initTheme();
     if (!this.restore(saved)) {
       const start = this.env.openCwd || (this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home);
       this.newWorkspace({ cwd: start });
     } else if (this.env.openCwd) {
       this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0], root: true });
     }
-    api.restored();
-    setInterval(() => { this.save(); this.saveTexts(); this.tuckIn(); }, 30_000);
-    api.onlyScreens([...this.panesById.keys()]);
+    setInterval(() => this.save(), 30_000);
     setInterval(() => this.refresh(), 1000);
   }
 
@@ -123,24 +62,17 @@ class App {
     const k = (m, l) => (mac ? m : l);
     this.$list = el("div.ws-list");
     this.$usage = el("div.usage");
-    this.$system = el("div.sys");
     this.$bellCount = el("span.bell-count");
     this.$bell = el("button.tool.bell", { title: `Notifications (${k("⌘⇧I", "Ctrl+Shift+I")})`, on: { click: () => this.toggleNotes() } },
       svgIcon("bell"), this.$bellCount);
-    this.picker = new ThemePicker(this);
-    this.palette = new Palette(this);
-    this.everywhere = new SearchPanel(this);
-    this.settingsPanel = new SettingsPanel(this);
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
       el("div.side-top.drag",
-        this.$holiday = el("button.tool.holiday-btn", { hidden: true, on: { click: () => this.holiday.menu() } }),
         el("div.tools",
           btn("sidebar", `Toggle sidebar (${k("⌘⇧B", "Ctrl+Shift+B")})`, () => this.toggleSidebar()),
           btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")}; child workspace: ${k("⌥⌘T", "Ctrl+Shift+N")})`, () => this.newWorkspace()),
           btn("folder", `New group (${k("⌘⇧G", "Ctrl+Shift+G")})`, () => this.newGroup({ withWs: this.cur })))),
       this.$list,
-      this.$system,
       this.$usage);
     this.$resizer = el("div.side-resizer");
     this.$stack = el("main.stack");
@@ -151,28 +83,11 @@ class App {
       el("div.tools",
         btn("split-right", `Split right (${k("⌘D", "Ctrl+Shift+D")})`, () => this.cur?.split("h")),
         btn("split-down", `Split down (${k("⌘⇧D", "Ctrl+Shift+E")})`, () => this.cur?.split("v")),
-        btn("globe", `Browser (${k("⌘⇧L", "Ctrl+Shift+L")})`, () => this.openBrowser()),
-        btn("diff", `Review changes (${k("⌘⇧J", "Ctrl+Shift+J")})`, () => this.reviewChanges()),
-        btn("folder-tree", `Files (${k("⌘⇧E", "Ctrl+Shift+Alt+E")})`, () => this.openFiles()),
-        btn("palette", `Themes (${k("⌘⇧K", "Ctrl+Shift+K")})`, () => this.picker.open()),
-        btn("gear", `Settings (${k("⌘,", "Ctrl+Shift+,")})`, () => this.settingsPanel.open()),
         this.$bell));
-    this.$notes = el("div.notes-panel", { role: "dialog", "aria-label": "Notifications" });
-    this.alerts = new AlertsPanel(this, this.$notes);
+    this.$notes = el("div.notes-panel");
     this.$preview = el("div.preview");
-    document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack, this.$foot = el("div.foot", { hidden: true })), this.$notes, this.$preview);
+    document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack), this.$notes, this.$preview);
 
-    this.$stack.addEventListener("wheel", (e) => this.swiped(e), { passive: true });
-    // the menu's shortcuts go by the letter: on a Cyrillic or Korean keyboard there is none
-    window.addEventListener("keydown", (e) => {
-      if (e.key.length !== 1 || e.key <= "\x7f") return;
-      const hit = [...this.keyOf].find(([, key]) => pressed(e, key));
-      if (!hit || (hit[0] !== "copy" && this.cur?.focused?.fullScreen && this.passKeys.some((k) => pressed(e, k)))) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.command(hit[0]);
-    }, true);
-    this.$list.addEventListener("scroll", () => this.drawMinis(), { passive: true });
     this.$list.addEventListener("mouseleave", () => this.hidePreview());
     this.$list.addEventListener("dragover", (e) => {
       if (this.dragWs && e.target === this.$list) e.preventDefault();
@@ -186,7 +101,7 @@ class App {
     this.$resizer.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.$resizer.setPointerCapture(e.pointerId);
-      const move = (ev) => this.setSidebarWidth(document.body.classList.contains("at-right") ? innerWidth - ev.clientX : ev.clientX);
+      const move = (ev) => this.setSidebarWidth(ev.clientX);
       const up = () => {
         this.$resizer.removeEventListener("pointermove", move);
         this.$resizer.removeEventListener("pointerup", up);
@@ -196,7 +111,7 @@ class App {
       this.$resizer.addEventListener("pointerup", up);
     });
     document.addEventListener("pointerdown", (e) => {
-      if (!this.$notes.contains(e.target) && !this.$bell.contains(e.target)) this.alerts.close();
+      if (!this.$notes.contains(e.target) && !this.$bell.contains(e.target)) this.$notes.classList.remove("open");
     });
   }
 
@@ -213,38 +128,14 @@ class App {
 
   // ------------------------------------------------------------ wiring
   wire() {
-    ignoreOtherDrops(this);
-    api.onData((id, data, replay) => this.panesById.get(id)?.output(data, replay));
-    api.onRemote((host, state) => {
-      this.links.set(host, state);
-      for (const ws of this.allWs()) if (ws.ssh === host) for (const p of ws.panes) p.remoteState?.(state);
-      this.refreshSoon();
-    });
-    window.addEventListener("online", () => api.remoteRetry());
-    api.onAdopt((groups, archived) => this.adopt(groups, archived));
-    api.onRequest(async (n, msg) => {
-      api.reply(n, await answer(this, msg));
-      this.refresh();
-    });
+    api.onData((id, data) => this.panesById.get(id)?.term.write(data));
     api.onExit((id) => {
       const p = this.panesById.get(id);
       if (p && !this.quitting) p.ws.closePane(p);
     });
-    api.onStarted((id, info) => {
-      this.panesById.get(id)?.started(info);
-      this.refreshSoon();
-    });
-    api.onGuest((id, cols, rows) => this.panesById.get(id)?.guest(cols, rows));
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
-    api.onSystem((data) => this.system.update(data));
-    api.onHostSystem((host, data) => this.system.update(data, host));
     api.onUsage((data) => this.usage.update(data));
-    api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
-    api.onCertificate((id, cert) => {
-      for (const p of this.panesById.values()) if (p.kind === "browser" && p.pageId() === id) p.certificate = cert;
-    });
-    api.onSound((url) => new Audio(url).play().catch((e) => console.error("maeve: sound-file:", e.message)));
     api.onCommand((cmd, arg) => this.command(cmd, arg));
     api.onFocusPane((id) => {
       const p = this.panesById.get(id);
@@ -257,19 +148,16 @@ class App {
     });
     api.onSaveRequest(() => {
       const data = this.serialize();
-      this.saveTexts();
       this.quitting = true;
       api.finalSession(data);
     });
   }
 
   registerPane(p) {
-    this.tell("pane-opened", p, { kind: p.kind || "terminal" });
     this.panesById.set(p.id, p);
   }
 
   forgetPane(p) {
-    this.tell("pane-closed", p);
     this.panesById.delete(p.id);
     this.notes = this.notes.filter((n) => n.pane !== p);
   }
@@ -283,28 +171,20 @@ class App {
       sidebar_width: this.sidebarWidth,
       sidebar_visible: !document.body.classList.contains("no-sidebar"),
       font_scale: this.fontScale,
-      ...(this.archived?.length ? { archived: this.archived } : {}),
-      theme: { bg: this.theme.vars["--bg"] }, // for the window, before the settings are read
-      groups: this.groups.map((g) => ({ ...groupHead(g), workspaces: g.workspaces.map(savedWs) })),
+      groups: this.groups.map((g) => ({
+        name: g.name, color: g.color, collapsed: g.collapsed,
+        workspaces: g.workspaces.map(function ser(ws) {
+          const d = { name: ws.name, layout: ws.serialize() };
+          if (ws.children.length) d.children = ws.children.map(ser);
+          if (ws.collapsed) d.collapsed = true;
+          return d;
+        }),
+      })),
     };
   }
 
   save() {
     if (!this.quitting) api.saveSession(this.serialize());
-  }
-
-  saveTexts() {
-    if (this.settings["restore-text"]) for (const p of this.panesById.values()) p.saveText?.();
-  }
-
-  /** Put agents to sleep that nobody has looked at for as long as the setting says. */
-  tuckIn() {
-    const after = this.settings["sleep-agents-after"] * 60_000;
-    if (!after) return;
-    for (const p of this.panesById.values()) {
-      if (p.ws === this.cur || p.unreadAt) p.seenAt = Date.now();
-      if (Date.now() - Math.max(p.seenAt || 0, p.lastOutput) > after) p.sleep?.();
-    }
   }
 
   saveSoon() {
@@ -314,46 +194,20 @@ class App {
 
   restore(data) {
     this.setSidebarWidth(data?.sidebar_width || 250);
-    this.archived = data?.archived || [];
     if (!data || !(data.groups || []).some((g) => (g.workspaces || []).length)) return false;
     this.fontScale = Number(data.font_scale) || 1;
     this.toggleSidebar(data.sidebar_visible !== false);
-    this.loadGroups(data.groups);
-    const all = this.allWs();
-    if (!all.length) return false;
-    this.select(all[Math.min(Number(data.selected) || 0, all.length - 1)]);
-    // panes in other workspaces start too, hidden, so their agents come back
-    for (const ws of all) this.mountWs(ws);
-    return true;
-  }
-
-  /** Workspaces from saved groups. join: into groups of the same name that are here. */
-  loadGroups(groups, join = false) {
-    const got = [];
-    for (const gd of groups) {
+    for (const gd of data.groups) {
       let g = this.groups[0];
       if (gd.name != null) {
-        g = join && this.groups.find((x) => x.name === gd.name);
-        if (!g) {
-          g = new Group(gd.name, gd.color, gd.collapsed);
-          if (gd.host !== undefined) g.host = gd.host;
-          this.groups.push(g);
-        }
+        g = new Group(gd.name, gd.color, gd.collapsed);
+        this.groups.push(g);
       }
       const load = (wd, parent) => {
         let ws = null;
         try {
-          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh, theme: findTheme(wd.theme) }), g, { parent });
-          got.push(ws);
+          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name }), g, { parent });
           ws.collapsed = !!wd.collapsed;
-          ws.color = readColour(wd.color);
-          ws.about = String(wd.about || "");
-          ws.pinned = !!wd.pinned;
-          ws.muted = !!wd.muted;
-          ws.icon = readIcon(wd.icon);
-          ws.notTickets = Array.isArray(wd.notTickets) ? wd.notTickets.map(String) : [];
-          ws.notes = String(wd.notes || "");
-          ws.panes.find((p) => p.kind === "notes")?.show();
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
         }
@@ -362,35 +216,12 @@ class App {
       };
       for (const wd of gd.workspaces || []) load(wd, null);
     }
-    return got;
-  }
-
-  // ------------------------------------------------------------ windows
-  /** Workspaces another window had. */
-  adopt(groups, archived = []) {
-    this.archived = [...(this.archived || []), ...archived];
-    const got = this.loadGroups(groups, true);
-    for (const ws of got) this.mountWs(ws);
-    if (got.length === 1) this.select(got[0]);
-    this.refresh(true);
-    this.saveSoon();
-  }
-
-  /** Hand a workspace, with its children, to another window; without `to`, to a new one. */
-  moveToWindow(ws, to = null) {
-    const all = flatTree([ws]);
-    if (all.some((w) => w.panes.some((p) => p.dirty))) return this.notify(ws.focused, "", "Save the file open in it first");
-    if (to === null && all.length === this.allWs().length) return; // it has this one to itself
-    const data = [{ ...groupHead(ws.group), collapsed: false, workspaces: [savedWs(ws)] }];
-    for (const w of all.reverse()) {
-      for (const p of [...w.panes]) {
-        this.forgetPane(p);
-        p.dispose(); // the terminal itself runs on
-      }
-      this.removeWorkspace(w, true);
-    }
-    api.moveToWindow(to, data);
-    if (!this.allWs().length) api.closeWindow();
+    const all = this.allWs();
+    if (!all.length) return false;
+    this.select(all[Math.min(Number(data.selected) || 0, all.length - 1)]);
+    // panes in other workspaces start too, hidden, so their agents come back
+    for (const ws of all) this.mountWs(ws);
+    return true;
   }
 
   // ------------------------------------------------------------ workspaces
@@ -451,21 +282,9 @@ class App {
   /** A new workspace. With parent: the last child of parent (opened from it, like a
    * link opened from a tab). Otherwise next to the current one, unless group or root
    * says to start at the top level of a group. */
-  newWorkspace({ cwd, group, name, run, ssh, url, parent = null, root = false, select = true } = {}) {
-    // where it runs: said, or its parent's place, or its group's, or that of the one in view
-    if (cwd == null && ssh === undefined) {
-      const into = parent ? null : group || (root ? null : this.cur?.group);
-      const from = parent || (into?.host === undefined && this.settings["new-workspace-directory"] === "current" && !root ? this.cur : null);
-      ssh = (from ? from.ssh : into?.host) || null;
-      if (from?.ssh) cwd = from.focused?.cwd();
-    }
-    if (cwd == null && !ssh) {
-      // a child always starts where its parent is
-      const always = !parent && this.settings["new-workspace-folder"]?.replace(/^~(?=\/|$)/, this.env.home);
-      const from = parent || (this.settings["new-workspace-directory"] === "current" ? this.cur : null);
-      cwd = always || (!from?.ssh && from?.focused?.cwd()) || this.env.home;
-    }
-    const ws = new Workspace(this, { cwd, name, run, ssh, url });
+  newWorkspace({ cwd, group, name, run, parent = null, root = false } = {}) {
+    if (cwd == null) cwd = (parent || this.cur)?.focused?.cwd() || this.env.home;
+    const ws = new Workspace(this, { cwd, name, run });
     const cur = this.cur;
     if (parent) {
       parent.collapsed = false;
@@ -476,16 +295,12 @@ class App {
       group = group || this.groups[0];
       this.addWs(ws, group, { after: cur && !cur.parent && cur.group === group ? cur : null });
     }
-    if (select) this.select(ws);
-    else {
-      this.mountWs(ws);
-      this.refresh();
-    }
+    this.select(ws);
     this.saveSoon();
     return ws;
   }
 
-  removeWorkspace(ws, moving = false) {
+  removeWorkspace(ws) {
     const order = this.allWs();
     const idx = order.indexOf(ws);
     // its children move up a level, into its place
@@ -497,7 +312,7 @@ class App {
     ws.el.remove();
     const rest = this.allWs();
     if (!rest.length) {
-      if (!moving) api.closeWindow(); // the last shell exited: quit, like closing the window
+      window.close(); // the last shell exited: quit, like closing the window
       return;
     }
     if (this.cur === ws) this.select(rest[Math.min(idx, rest.length - 1)]);
@@ -510,7 +325,6 @@ class App {
     if (ws.group.collapsed) ws.group.collapsed = false;
     for (let p = ws.parent; p; p = p.parent) p.collapsed = false;
     const prev = this.cur;
-    if (prev && prev !== ws) this.before = prev;
     this.cur = ws;
     for (const w of this.allWs()) w.el.classList.toggle("current", w === ws);
     this.mountWs(ws);
@@ -518,10 +332,7 @@ class App {
       for (const p of ws.panes) p.refit();
       (ws.focused || ws.panes[0])?.focus();
     });
-    if (prev !== ws) {
-      this.refresh();
-      if (prev?.ssh !== ws.ssh) this.system.render();
-    }
+    if (prev !== ws) this.refresh();
   }
 
   step(d) {
@@ -640,17 +451,10 @@ class App {
 
   // ------------------------------------------------------------ menus
   async wsMenu(ws) {
-    const windows = await api.windows();
     const items = [
       { id: "rename", label: "Rename…" },
       { id: "new", label: "New Workspace Here" },
       { id: "child", label: "New Child Workspace" },
-      { label: "Colour", submenu: [{ id: "color:", label: `${ws.color ? "" : "✓ "}Automatic` }, ...COLOURS.map((c) => ({ id: `color:${c}`, label: (c === ws.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) }))] },
-      { id: "icon", label: "Icon…" },
-      { id: "theme", label: "Theme…" },
-      { id: "about", label: ws.about ? "Change Description…" : "Add Description…" },
-      { id: "pin", label: ws.pinned ? "Unpin" : "Pin to the Top" },
-      { id: "mute", label: ws.muted ? "Unmute Notifications" : "Mute Notifications" },
       null,
       { id: "up", label: "Move Up" },
       { id: "down", label: "Move Down" },
@@ -665,90 +469,32 @@ class App {
           { id: "newgroup", label: "New Group…" },
         ],
       },
-      {
-        label: "Move to Window", submenu: [
-          ...windows.map((w) => ({ id: `window:${w.id}`, label: w.title })),
-          { id: "window:", label: "New Window", enabled: this.allWs().length > flatTree([ws]).length },
-        ],
-      },
       null,
-      ws.ssh ? { id: "back", label: "Bring Back to This Computer…" } : { id: "send", label: "Continue on a Server…" },
-      ...(this.failingTests(ws) ? [{ id: "tests", label: "Forget the Failing Tests" }] : []),
-      ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
-      { id: "archive", label: "Archive" },
       { id: "close", label: "Close Workspace" },
     ];
     const id = await api.popupMenu(items);
     if (!id) return;
     if (id === "rename") this.startRename({ ws });
-    else if (id === "icon") this.askIcon(ws);
-    else if (id === "theme") this.askTheme(ws);
     else if (id === "new") { this.select(ws); this.newWorkspace(); }
     else if (id === "child") this.newWorkspace({ parent: ws });
-    else if (id === "archive") return this.archive(ws);
-    else if (id.startsWith("color:")) this.style(ws, { color: id.slice(6) });
-    else if (id === "about") {
-      const text = await ask({ title: "Description", text: `For ${ws.displayName()}, shown in the sidebar`, value: ws.about, input: true, empty: true, ok: "Save" });
-      if (text != null) this.style(ws, { about: text });
-    } else if (id === "pin") this.style(ws, { pinned: !ws.pinned });
-    else if (id === "mute") this.style(ws, { muted: !ws.muted });
     else if (id === "indent") this.indent(ws);
     else if (id === "outdent") this.outdent(ws);
     else if (id === "toggle") this.toggleSubtree(ws);
     else if (id === "up") this.moveWs(ws, -1);
     else if (id === "down") this.moveWs(ws, 1);
     else if (id === "newgroup") this.newGroup({ withWs: ws });
-    else if (id.startsWith("window:")) this.moveToWindow(ws, id === "window:" ? null : +id.slice(7));
     else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
-    else if (id === "send") this.continueOnServer(ws);
-    else if (id === "back") this.bringBack(ws);
-    else if (id === "tests") {
-      ws.testsForgotten = Date.now();
-      this.refresh(true);
-    } else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
-    else if (id === "close") this.closeWs(ws);
-  }
-
-  /** Change a workspace's colour, description, pin, or whether it is muted. */
-  style(ws, { color, about, pinned, muted, theme, icon }) {
-    if (theme !== undefined) {
-      const name = !theme || theme === "auto" ? null : findTheme(theme);
-      if (theme && theme !== "auto" && !name) throw new Error(`no theme is called "${theme}" (see: maeve theme list)`);
-      ws.theme = name;
-      for (const p of ws.panes) p.setTheme?.();
-    }
-    if (icon !== undefined) ws.icon = readIcon(icon);
-    if (muted !== undefined) {
-      ws.muted = muted;
-      if (muted) ws.panes.forEach((p) => this.markRead(p));
-    }
-    if (color !== undefined) ws.color = readColour(color);
-    if (about !== undefined) ws.about = about.trim();
-    if (pinned !== undefined && pinned !== ws.pinned) {
-      ws.pinned = pinned;
-      const list = this.siblings(ws);
-      list.splice(list.indexOf(ws), 1);
-      const at = list.findIndex((x) => !x.pinned);
-      list.splice(at < 0 ? list.length : at, 0, ws);
-    }
-    this.refresh(true);
-    this.saveSoon();
+    else if (id === "close") ws.close();
   }
 
   async groupMenu(g) {
-    const hosts = await this.knownHosts();
     const items = [
       { id: "rename", label: "Rename…" },
       { label: "Colour", submenu: Object.keys(GROUP_COLORS).map((c) => ({ id: `color:${c}`, label: (c === g.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) })) },
       null,
-      { id: "new", label: g.host ? `New Workspace on ${g.host}` : "New Workspace in Group" },
-      { label: "New Workspaces Run On", submenu: [
-        { id: "host:", label: `${g.host === undefined ? "✓ " : ""}The Same as the Current One` },
-        { id: "host:-", label: `${g.host === null ? "✓ " : ""}This Computer` },
-        ...hosts.map((h) => ({ id: `host:${h}`, label: `${g.host === h ? "✓ " : ""}${h}` })),
-      ] },
+      { id: "new", label: "New Workspace in Group" },
       { id: "toggle", label: g.collapsed ? "Expand" : "Collapse" },
       { id: "read", label: "Mark All Read" },
       null,
@@ -760,7 +506,6 @@ class App {
     if (!id) return;
     if (id === "rename") this.startRename({ group: g });
     else if (id.startsWith("color:")) g.color = id.slice(6);
-    else if (id.startsWith("host:")) g.host = id === "host:-" ? null : id.slice(5) || undefined;
     else if (id === "new") this.newWorkspace({ group: g, root: true });
     else if (id === "toggle") g.collapsed = !g.collapsed;
     else if (id === "read") flatTree(g.workspaces).forEach((ws) => ws.panes.forEach((p) => this.markRead(p)));
@@ -787,31 +532,21 @@ class App {
   }
 
   // ------------------------------------------------------------ notifications
-  /** For `maeve events`, and automations. */
-  tell(event, p, more = {}) {
-    api.event({ event, workspace: p?.ws?.displayName(), pane: p?.id, ...more });
-  }
-
-  /** missed: when it happened, if that was while Maeve was closed. finished: an agent is
-   * done, and doesn't need anything. */
-  notify(pane, title, body, missed = 0, finished = false) {
+  notify(pane, title, body) {
     const ws = pane.ws;
-    if (ws.muted || (finished && !this.settings["notify-when-finished"])) return this.refresh();
     ws.note = body;
-    this.tell("notification", pane, { title, body });
-    const seeing = !missed && this.winFocused && this.cur === ws && pane.hasFocus();
+    const seeing = this.winFocused && this.cur === ws && pane.hasFocus();
     if (!seeing) {
-      pane.unreadAt = missed || Date.now();
+      pane.unreadAt = Date.now();
       pane.el.classList.add("unread");
       this.notes.unshift({ pane, title, body, t: pane.unreadAt, read: false });
       this.notes.length = Math.min(this.notes.length, 200);
-      if (!this.winFocused && !missed) api.notify({ title: title || ws.displayName(), body: `${ws.displayName()}: ${body}`, paneId: pane.id });
+      if (!this.winFocused) api.notify({ title: title || ws.displayName(), body: `${ws.displayName()}: ${body}`, paneId: pane.id });
     }
     this.refresh();
   }
 
   markRead(pane) {
-    if (pane.unreadAt) this.tell("read", pane);
     if (pane.unreadAt) {
       pane.unreadAt = 0;
       pane.el.classList.remove("unread");
@@ -820,16 +555,8 @@ class App {
     this.refresh();
   }
 
-  toggleUnread(p) {
-    if (p.unreadAt) return this.markRead(p);
-    p.unreadAt = Date.now();
-    p.el.classList.add("unread");
-    this.refresh();
-  }
-
   onPaneFocus(p) {
     p.ws.focused = p;
-    p.ws.grow(p);
     if (this.cur !== p.ws) this.select(p.ws);
     this.markRead(p);
   }
@@ -840,43 +567,6 @@ class App {
     requestAnimationFrame(() => p.focus());
   }
 
-  async askIcon(ws) {
-    const text = await ask({ title: "Icon", text: `An emoji or letter before ${ws.displayName()} in the sidebar`, value: ws.icon || "", input: true, empty: true, ok: "Save" });
-    if (text != null) this.style(ws, { icon: text });
-  }
-
-  async askTheme(ws) {
-    for (let value = ws.theme || ""; ;) {
-      value = await ask({ title: "Theme", text: `For the terminals in ${ws.displayName()}. Leave it empty for the same as everywhere.`, value, input: true, empty: true, suggest: listThemes().map((t) => t.name), ok: "Use" });
-      if (value == null) return;
-      if (!value.trim() || findTheme(value.trim())) return this.style(ws, { theme: value.trim() });
-    }
-  }
-
-  async fileMenu(path, ws) {
-    const id = await api.popupMenu([{ id: "open", label: "Open" }, ...(ws.ssh ? [] : [{ id: "reveal", label: "Show in the File Manager" }]), { id: "path", label: "Copy Its Path" }]);
-    if (id === "open") this.openPath(path, 0, ws);
-    else if (id === "reveal") api.reveal(path);
-    else if (id === "path") navigator.clipboard.writeText(path);
-  }
-
-  /** Two fingers sideways on a touchpad: one step for each swipe. */
-  swiped(e) {
-    const what = this.settings.swipe;
-    if (what === "off" || e.shiftKey || e.ctrlKey || Math.abs(e.deltaX) < 2 * Math.abs(e.deltaY)) return;
-    for (let n = e.target; n && n !== document.body; n = n.parentElement) if (n.scrollWidth > n.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(n).overflowX)) return;
-    const now = Date.now();
-    if (now - (this.swipeAt || 0) > 250) Object.assign(this, { swipeSum: 0, swipeDone: false });
-    this.swipeAt = now;
-    if (this.swipeDone) return;
-    this.swipeSum += e.deltaX;
-    if (Math.abs(this.swipeSum) < 120) return;
-    this.swipeDone = true;
-    const d = Math.sign(this.swipeSum);
-    if (what === "workspaces") this.step(d);
-    else if (this.cur?.tabs.length > 1) this.command(d > 0 ? "next-tab" : "prev-tab");
-  }
-
   jumpToUnread() {
     let latest = null;
     for (const ws of this.allWs()) for (const p of ws.panes) if (p.unreadAt && (!latest || p.unreadAt > latest.unreadAt)) latest = p;
@@ -884,13 +574,26 @@ class App {
   }
 
   toggleNotes() {
-    if (this.alerts.isOpen) {
-      this.alerts.close();
-      this.refocus();
-      return;
+    const open = !this.$notes.classList.contains("open");
+    this.$notes.classList.toggle("open", open);
+    if (open) this.fillNotes();
+  }
+
+  fillNotes() {
+    const head = el("div.notes-head",
+      el("span", { text: "Notifications" }),
+      el("button.link", { text: "Mark all read", on: { click: () => { this.notes.forEach((n) => !n.read && this.markRead(n.pane)); this.fillNotes(); } } }),
+      el("button.link", { text: "Clear", on: { click: () => { this.notes = []; this.refresh(); this.fillNotes(); } } }));
+    const list = el("div.notes-list");
+    if (!this.notes.length) list.append(el("div.notes-empty", { text: "Nothing yet. Agents that need you show up here." }));
+    for (const n of this.notes.slice(0, 60)) {
+      list.append(el("button.note", {
+        on: { click: () => { this.$notes.classList.remove("open"); this.focusPane(n.pane); } },
+      },
+      el("div.note-meta", { text: `${n.read ? "" : "● "}${n.pane.ws.displayName()}${n.title ? ` · ${n.title}` : ""} · ${ago(n.t)}` }),
+      el(`div.note-body${n.read ? "" : ".unread"}`, { text: n.body })));
     }
-    this.picker.close(true);
-    this.alerts.open();
+    this.$notes.replaceChildren(head, list);
   }
 
   // ------------------------------------------------------------ messages from the socket
@@ -908,10 +611,9 @@ class App {
     const p = this.paneOf(msg);
     switch (msg.cmd) {
       case "notify":
-        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""), msg.missed, !!msg.finished);
+        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""));
         break;
       case "claude-session":
-        if (p && msg.cwd && !p.ws.ssh) api.agentDir(p.id, String(msg.cwd));
         if (p) this.claudeSession(p, msg);
         break;
       case "rename":
@@ -920,13 +622,19 @@ class App {
           this.saveSoon();
         }
         break;
+      case "new": {
+        // run from inside a workspace: the new one is its child (unless a group is named)
+        const from = !msg.group && this.panesById.get(msg.from)?.ws;
+        if (from) this.newWorkspace({ cwd: msg.cwd, parent: from, name: msg.name, run: msg.run || null });
+        else this.newWorkspace({ cwd: msg.cwd, group: msg.group ? this.findGroup(msg.group) : this.groups[0], root: true, name: msg.name, run: msg.run || null });
+        break;
+      }
       case "set-status":
         if (p && msg.key && msg.value) {
           p.status[String(msg.key)] = {
             value: String(msg.value).slice(0, 40), icon: msg.icon, color: msg.color,
             priority: parseInt(msg.priority, 10) || 0, owner: msg.owner,
           };
-          this.tell("status", p, { key: String(msg.key), value: String(msg.value) });
         }
         break;
       case "clear-status":
@@ -948,9 +656,6 @@ class App {
       case "clear-log":
         if (p) p.ws.logs = [];
         break;
-      case "theme":
-        this.themeMessage(msg);
-        return;
       default:
         return;
     }
@@ -974,183 +679,21 @@ class App {
       p.fg = x.fg;
       p.procs = x.procs || [];
       p.vendors = x.vendors || [];
-      p.other = x.other || null; // the name of an agent without a logo here
       if (x.cwd) p.curCwd = x.cwd;
       if (x.ports) p.ports = x.ports;
-      if (x.codex !== undefined) p.codex = x.codex;
       if (git && id in git) p.git = git[id];
       // what the agent says it's doing, in its own word (Nucleating, Working, ...)
       p.activityWord = p.vendors.length ? p.activity() : null;
-      this.checkTests(p);
-      if (p.vendors.length) this.checkQuestion(p);
-      else p.asking = null;
-      // an agent whose hooks we don't get: when its spinner has been gone for a while, it's done
-      if (x.turn) this.codexTurn(p, x.turn);
-      else if (p.activityWord) {
-        p.workingSince ||= Date.now();
-        p.workedAt = Date.now();
-      } else if (p.workedAt && Date.now() - p.workedAt > 5000) {
-        const quiet = !p.status.claude && !p.asking && p.vendors.length && p.workedAt - p.workingSince > 3000
-          && !this.notes.some((n) => n.pane === p && n.t > p.workedAt - 3000);
-        p.workedAt = p.workingSince = 0;
-        if (quiet) this.finished(p, "Finished, ready for more");
-      }
-      this.seenStatus(p, x.turn);
       // an agent that died without telling us leaves no stale pill
       for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
     }
     for (const ws of this.allWs()) {
-      ws.ports = [...new Map(ws.panes.flatMap((p) => p.ports || []).map((x) => [x.port, x])).values()].sort((a, b) => a.port - b.port);
-      const g = ws.focused?.git || ws.panes.find((p) => p.git)?.git;
+      ws.ports = [...new Set(ws.panes.flatMap((p) => p.ports || []))].sort((a, b) => a - b);
+      const g = (ws.focused || ws.panes[0])?.git;
       ws.branch = g?.branch || null;
       ws.pr = g?.pr || null;
-      ws.ci = g?.ci || null;
     }
-    this.lookForTickets();
     this.refresh();
-  }
-
-  /** The last command in a terminal: were it tests, how did they go? */
-  checkTests(p) {
-    const m = p.marks?.alive().findLast((x) => x.output);
-    if (!m?.end || p.testsAt === m) return;
-    p.testsAt = m;
-    const { command, output, code } = p.marks.read(m);
-    if (testCommands(command).length) (p.testRuns ||= new TestRuns()).add(command, output, code);
-  }
-
-  /** The tests that fail here, or null: CI that failed is worse, and says so instead. */
-  failingTests(ws) {
-    if (!this.settings["show-tests"] || (this.settings["show-ci"] && ws.ci?.state === "failed")) return null;
-    const runs = ws.panes.flatMap((p) => [...(p.agentRuns || []), ...(p.testRuns?.list() || [])]);
-    return failing(runs, Date.now(), Math.max(ws.testsForgotten || 0, ws.ci?.state === "passed" ? ws.ci.at : 0));
-  }
-
-  testsLine(ws, { core, count, t }) {
-    return el("div.ws-ci.tests-failed", { title: `${core}\n${ago(t)}. Goes away when they pass.` },
-      el("span.ci-icon", { text: "▲" }),
-      el("span.ci-text", {
-        text: `Tests failing locally${count ? ` · ${count}` : ""} · ${core}`,
-        on: {
-          click: (e) => {
-            e.stopPropagation();
-            const p = ws.panes.find((x) => [...(x.agentRuns || []), ...(x.testRuns?.list() || [])].some((r) => r.core === core && r.t === t));
-            if (p) this.focusPane(p);
-          },
-          dblclick: (e) => e.stopPropagation(),
-        },
-      }));
-  }
-
-  /** Ask what the agents' logs say, every few seconds: the tickets they are about, and the
-   * tests that were run. */
-  async lookForTickets() {
-    if (!(this.settings["show-tickets"] || this.settings["show-tests"]) || this.lookingForTickets || Date.now() - (this.ticketsAt || 0) < 4000) return;
-    // one whose agent is gone keeps what was found
-    const panes = [...this.panesById.values()].filter((p) => p.term && p.vendors.length);
-    if (!panes.length) return;
-    this.lookingForTickets = true;
-    this.ticketsAt = Date.now();
-    const own = (p) => !p.ws.ssh && ((p.vendors.includes("claude") && p.claude) || (p.vendors.includes("codex") && p.codex));
-    const found = await api.tickets(panes.map((p) => ({
-      id: p.id, claude: p.vendors.includes("claude") && !p.ws.ssh ? p.claude : null, agent: p.vendors[0], branch: p.git?.branch || null, screen: own(p) ? null : p.text(Infinity).slice(-60_000),
-    })));
-    this.lookingForTickets = false;
-    for (const p of panes) {
-      if (found.tickets[p.id]) p.tickets = found.tickets[p.id];
-      if (found.runs[p.id]) p.agentRuns = found.runs[p.id];
-    }
-    this.refreshSoon();
-  }
-
-  /** A workspace's tickets, once each. */
-  ticketsOf(ws) {
-    const all = new Map();
-    for (const p of [ws.focused, ...ws.panes]) for (const t of p?.tickets || []) if (!all.has(t.key) && !ws.notTickets?.includes(t.key)) all.set(t.key, t);
-    return [...all.values()].slice(0, 3);
-  }
-
-  async openTicket(ws, t, e) {
-    if (t.url) return this.openLink(t.url, ws, e);
-    for (let value = ""; ;) {
-      value = await ask({ title: "Where is your Jira?", text: `Its address, to link to ${t.key}. It is kept in the settings.`, value, input: true, placeholder: "https://example.atlassian.net", ok: "Open" });
-      const site = value == null ? null : readSite(value);
-      if (value == null) return;
-      if (!site) continue;
-      await this.changeSettings({ "jira-url": site });
-      this.ticketsAt = 0;
-      this.lookForTickets();
-      return this.openLink(`${site}/browse/${t.key}`, ws, e);
-    }
-  }
-
-  async ticketMenu(ws, t) {
-    const id = await api.popupMenu([{ id: "open", label: `Open ${t.key}` }, { id: "copy", label: "Copy Link", enabled: !!t.url }, null, { id: "not", label: "Not About This One" }]);
-    if (id === "open") this.openTicket(ws, t);
-    else if (id === "copy") navigator.clipboard.writeText(t.url);
-    else if (id === "not") {
-      ws.notTickets = [...(ws.notTickets || []), t.key].slice(-50);
-      this.refresh(true);
-      this.saveSoon();
-    }
-  }
-
-  /** What to call a pane's agent. */
-  agentName(p) {
-    const v = p.vendors[0];
-    return (v === "other" && p.other) || VENDORS[v]?.label || v || "";
-  }
-
-  /** Codex began or ended a turn, says its log. */
-  codexTurn(p, turn) {
-    const before = p.turnAt;
-    p.turnAt = turn.working ? 0 : turn.t;
-    p.workedAt = p.workingSince = 0;
-    // only one that ended while we looked, and that Codex's own notification didn't tell
-    if (before === 0 && p.turnAt && !turn.stopped && !this.notes.some((n) => n.pane === p && n.t > Date.now() - 4000)) this.finished(p, turn.text || "Finished, ready for more");
-  }
-
-  finished(p, text) {
-    this.notify(p, this.agentName(p), text, 0, true);
-  }
-
-  /** The status of an agent without hooks: from its log if it has one, else its screen. */
-  seenStatus(p, turn) {
-    for (const [k, st] of Object.entries(p.status)) if (st.seen && !p.vendors.includes(k)) delete p.status[k];
-    const v = p.vendors[0];
-    if (!v || v === "claude" || (p.status[v] && !p.status[v].seen)) return; // said by someone who knows
-    const working = turn ? turn.working : !!p.activityWord;
-    if (working || p.asking) p.hasWorked = v; // or an answered question would show for ever
-    const [value, color, icon] = p.asking ? ["Needs input", "orange", "!"] : working ? ["Running", "green", "spinner"] : turn || p.hasWorked === v ? ["Ready", "blue"] : [];
-    const was = p.status[v]?.value;
-    if (value) p.status[v] = { value, color, icon, priority: 100, seen: true };
-    if (value && value !== was) this.tell("status", p, { key: v, value });
-  }
-
-  /** What the agent asks, from its screen. Hooks tell late, or (Codex) not at all, and
-   * nothing says that a question was answered: the screen is right about both. */
-  checkQuestion(p) {
-    const question = p.readQuestion();
-    const st = p.status.claude;
-    if (question) {
-      if (!p.asking?.question || !sameQuestion(p.asking.question, question)) {
-        p.asking = { question, t: p.asking?.t || Date.now(), told: p.asking?.told };
-      }
-      // give the agent's own hook a moment to say it first
-      if (!p.asking.told && Date.now() - p.asking.t > 1500) {
-        p.asking.told = true;
-        if (!st) this.notify(p, this.agentName(p), question.text.split("\n").filter((l) => l.trim()).pop() || "Needs an answer");
-      }
-      return;
-    }
-    if (p.asking?.question) {
-      p.asking = null;
-      this.markRead(p);
-    }
-    if (st?.color === "orange" && p.activityWord) p.status.claude = { ...st, value: "Running", color: "green", icon: "spinner" };
-    // it says it needs something that isn't a list of choices
-    if (p.status.claude?.color === "orange") p.asking ||= { text: p.ws.note || "Needs your attention", t: Date.now(), told: true };
-    else p.asking = null;
   }
 
   // ------------------------------------------------------------ commands (menu + shortcuts)
@@ -1160,59 +703,14 @@ class App {
     const scale = (s) => this.setFontScale(s);
     const actions = {
       "new-workspace": () => this.newWorkspace(),
-      "new-ssh-workspace": () => this.newSshWorkspace(),
-      "new-window": () => api.moveToWindow(null, null),
-      "to-new-window": () => this.cur && this.moveToWindow(this.cur),
-      "new-local-workspace": () => this.newLocalWorkspace(),
-      "continue-on-server": () => this.continueOnServer(),
-      "bring-back": () => this.bringBack(),
       "new-child-workspace": () => this.newWorkspace({ parent: ws }),
       "indent-workspace": () => ws && this.indent(ws),
       "outdent-workspace": () => ws && this.outdent(ws),
       "toggle-subtree": () => ws && this.toggleSubtree(ws.children.length ? ws : ws.parent),
       "new-group": () => this.newGroup({ withWs: ws }),
-      "command-palette": () => this.palette.open(),
-      "review-changes": () => this.reviewChanges(),
-      notes: () => this.openNotes(),
-      "new-worktree": () => this.newWorktree(),
-      "new-tab": () => ws?.newTab(),
-      "next-tab": () => ws?.stepTab(1),
-      "prev-tab": () => ws?.stepTab(-1),
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
-      // the last one takes its workspace with it
-      "close-pane": () => (ws?.panes.length === 1 ? this.closeWs(ws) : p?.hangup()),
-      "close-workspace": () => ws && this.closeWs(ws),
-      "reopen-closed": () => this.reopen(),
-      "zoom-pane": () => p && ws.zoom(p),
-      "pane-to-tab": () => p && ws.movePane(p),
-      "resize-left": () => p && ws.resize(p, -1, 0),
-      "resize-right": () => p && ws.resize(p, 1, 0),
-      "resize-up": () => p && ws.resize(p, 0, -1),
-      "resize-down": () => p && ws.resize(p, 0, 1),
-      "even-panes": () => ws?.arrange("tiled"),
-      "pane-numbers": () => this.paneNumbers(),
-      "copy-mode": () => p && copyMode(p, this),
-      "sleep-agent": async () => p?.sleep && !await p.sleep() && this.notify(p, "", "Only an idle Claude Code on this computer can sleep"),
-      "browser-bookmark": () => p?.kind === "browser" && p.bookmark(),
-      "flash-pane": () => p?.flash?.(),
-      "broadcast": () => {
-        if (!ws) return;
-        ws.broadcast = !ws.broadcast;
-        ws.el.classList.toggle("broadcast", ws.broadcast);
-        this.refresh();
-      },
-      "open-files": () => this.openFiles(),
-      "find-in-files": () => this.openFiles({ find: true }),
-      "save-layout": () => this.saveLayout(),
-      "toggle-unread": () => p && this.toggleUnread(p),
-      "archive-workspace": () => this.cur && this.archive(this.cur),
-      "mark-all-read": () => this.allWs().forEach((w) => w.panes.forEach((x) => this.markRead(x))),
-      "browser-address": () => p?.kind === "browser" && p.$url.focus(),
-      "browser-back": () => p?.kind === "browser" && p.view.goBack(),
-      "browser-forward": () => p?.kind === "browser" && p.view.goForward(),
-      "browser-reload": () => p?.kind === "browser" && p.view.reload(),
-      "browser-devtools": () => p?.kind === "browser" && p.view.openDevTools(),
+      "close-pane": () => p?.hangup(),
       "rename-workspace": () => ws && this.startRename({ ws }),
       "next-workspace": () => this.step(1),
       "prev-workspace": () => this.step(-1),
@@ -1221,57 +719,19 @@ class App {
       "jump-unread": () => this.jumpToUnread(),
       "notifications": () => this.toggleNotes(),
       "toggle-sidebar": () => this.toggleSidebar(),
-      "settings": () => (this.settingsPanel.isOpen ? this.settingsPanel.close() : this.settingsPanel.open()),
-      "themes": () => (this.picker.isOpen ? this.picker.close(true) : this.picker.open()),
-      "copy-one-line": () => {
-        const s = p?.term?.getSelection();
-        if (s) navigator.clipboard.writeText(oneLine(s, p.term.cols));
-      },
-      "last-workspace": () => this.allWs().includes(this.before) && this.select(this.before),
-      "select-tab": () => { const t = arg === 9 ? ws?.tabs.at(-1) : ws?.tabs[arg - 1]; if (t) ws.showTab(t); },
-      "focus-mode": () => {
-        document.body.classList.toggle("focus-mode");
-        for (const x of ws?.panes || []) x.refit();
-      },
-      "workspace-theme": () => ws && this.askTheme(ws),
-      "workspace-icon": () => ws && this.askIcon(ws),
-      "holiday-off": () => this.changeSettings({ holiday: "off" }),
-      "reveal-folder": () => ws && !ws.ssh && p && api.reveal(p.cwd()),
       "copy": () => {
-        if (p?.kind === "browser" && document.activeElement === p.view) return p.view.copy();
-        const s = p?.term?.getSelection();
+        const s = p?.term.getSelection();
         if (s) navigator.clipboard.writeText(s);
-        else if (document.activeElement && document.activeElement !== p?.term?.textarea) document.execCommand("copy");
+        else if (document.activeElement && document.activeElement !== p?.term.textarea) document.execCommand("copy");
       },
       "paste": async () => {
-        if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) && document.activeElement !== p?.term?.textarea) return document.execCommand("paste");
-        if (p?.kind === "browser") return p.view.paste();
-        const text = await navigator.clipboard.readText().catch(() => "");
-        if (!text && p?.ws.ssh) return pasteImage(p, this);
-        if (text) p?.term?.paste(text);
+        if (document.activeElement?.tagName === "INPUT") return document.execCommand("paste");
+        const text = await navigator.clipboard.readText();
+        if (text) p?.term.paste(text);
       },
-      "select-all": () => (document.activeElement?.tagName === "INPUT" ? document.activeElement.select() : p?.kind === "browser" ? p.view.selectAll() : p?.term?.selectAll()),
-      "clear": () => p?.term?.clear(),
-      "open-browser": () => this.openBrowser(),
+      "select-all": () => (document.activeElement?.tagName === "INPUT" ? document.activeElement.select() : p?.term.selectAll()),
+      "clear": () => p?.term.clear(),
       "find": () => p && this.openFind(p),
-      "prev-prompt": () => p?.marks?.jump(-1),
-      "next-prompt": () => p?.marks?.jump(1),
-      "copy-output": () => {
-        const last = p?.marks?.last();
-        if (!last) return p?.term && this.notify(p, "", "No command has run here since Maeve opened");
-        navigator.clipboard.writeText(last.output);
-        p.flash();
-      },
-      "select-output": () => {
-        // the one at the top of the screen; at the foot of the scrollback, the last
-        const buf = p?.term?.buffer.active;
-        const c = buf && (buf.viewportY < buf.baseY ? p.marks.at(buf.viewportY) : p.marks.last());
-        if (c?.output) p.term.selectLines(c.from, c.to);
-      },
-      "browser-hints": () => p?.kind === "browser" && p.hints(),
-      "search-everywhere": () => this.everywhere.open(),
-      "find-next": () => p?.search && (this.lastFind ? p.search.findNext(this.lastFind) : this.openFind(p)),
-      "find-prev": () => p?.search && (this.lastFind ? p.search.findPrevious(this.lastFind) : this.openFind(p)),
       "font-bigger": () => scale(this.fontScale + 0.1),
       "font-smaller": () => scale(this.fontScale - 0.1),
       "font-reset": () => scale(1),
@@ -1279,10 +739,6 @@ class App {
       "focus-right": () => ws?.focusDirection(1, 0),
       "focus-up": () => ws?.focusDirection(0, -1),
       "focus-down": () => ws?.focusDirection(0, 1),
-      "next-pane": () => ws?.stepPane(1),
-      "prev-pane": () => ws?.stepPane(-1),
-      "rename-tab": () => ws?.renameTab(),
-      "mute-workspace": () => ws && this.style(ws, { muted: !ws.muted }),
       "select-workspace": () => {
         const order = this.allWs();
         // like cmux: 9 is always the last workspace
@@ -1292,177 +748,6 @@ class App {
     actions[cmd]?.();
   }
 
-  // ------------------------------------------------------------ settings
-  fontFromSettings() {
-    const mac = this.env.platform === "darwin";
-    const own = this.env.font || this.settings["font-family"];
-    const fallback = mac ? '"SF Mono", Menlo, Monaco, monospace'
-      : '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace';
-    const quoted = own && !/[",]/.test(own) ? `"${own}"` : own;
-    return { family: own ? `${quoted}, ${fallback}` : fallback, size: this.settings["font-size"] || (mac ? 13 : 14) };
-  }
-
-  /** The xterm.js options that settings control (the size also depends on the zoom). */
-  termOptions() {
-    const s = this.settings;
-    return {
-      fontFamily: this.font.family, lineHeight: s["line-height"], scrollback: s.scrollback,
-      cursorStyle: s["cursor-style"], cursorBlink: s["cursor-blink"],
-    };
-  }
-
-  async changeSettings(changes) {
-    const st = await api.setSettings(changes);
-    if (st.error) {
-      // say so where it can be fixed (e.g. a read-only file)
-      this.applySettings(st);
-      this.settingsPanel.open();
-      this.settingsPanel.error = st.error;
-      this.settingsPanel.refresh();
-    } else this.applySettings(st);
-  }
-
-  /** What settings do outside the terminals. */
-  /** What the current workspace is marked with: the user's colour, else a holiday's. */
-  applyChosen() {
-    const own = this.settings["selected-colour"];
-    const colour = own ? resolveColor(own) : this.holiday?.colour;
-    if (colour) document.documentElement.style.setProperty("--chosen", colour);
-    else document.documentElement.style.removeProperty("--chosen");
-  }
-
-  applyChrome() {
-    this.applyChosen();
-    this.holiday?.update();
-    const s = this.settings;
-    for (const side of ["right", "top", "bottom"]) document.body.classList.toggle(`at-${side}`, s["sidebar-position"] === side);
-    document.body.classList.toggle("side-flat", this.flat);
-    this.passKeys = readKeyList(s["full-screen-keys"]).list || [];
-    this.folderRules = readFolderColours(s["folder-colours"]).rules || [];
-    this.statusColours = readStatusColours(s["status-colours"]).map || {};
-    document.body.classList.toggle("no-top", !s["show-top-bar"]);
-    const css = document.documentElement.style;
-    for (const [name, value] of [["--divider", s["divider-colour"] && resolveColor(s["divider-colour"])], ["--divider-w", `${s["divider-width"]}px`]]) {
-      if (value) css.setProperty(name, value);
-      else css.removeProperty(name);
-    }
-    this.seeThrough = s["background-opacity"] < 100;
-    document.body.classList.toggle("see-through", this.seeThrough);
-    css.setProperty("--opacity", `${s["background-opacity"]}%`);
-    document.documentElement.style.setProperty("--side-zoom", s["sidebar-text-size"] / 100);
-    const keys = shortcuts(this.env.platform === "darwin", s.shortcuts);
-    this.browserKeys = IN_BROWSER.map((c) => [c, keys[c]]);
-    this.keys = Object.entries(keys).filter(([c, key]) => key && !IN_BROWSER.includes(c)).map(([, key]) => key);
-    const mac = this.env.platform === "darwin";
-    this.keys.push(...numberKeys(mac, s["workspace-keys"]), ...numberKeys(mac, s["tab-keys"]));
-    this.keyOf = new Map(Object.entries(keys).filter(([c, key]) => key && !IN_BROWSER.includes(c)));
-  }
-
-  /** The sidebar is a row along the top or bottom. */
-  get flat() {
-    return ["top", "bottom"].includes(this.settings["sidebar-position"]);
-  }
-
-  /** Take on settings read from the file. */
-  applySettings(st) {
-    const old = this.settings;
-    this.settingsState = st;
-    this.settings = st.values;
-    if (same(old, this.settings)) return;
-    if (old.highlights !== this.settings.highlights) {
-      this.highlights = readHighlights(this.settings.highlights).rules || [];
-      for (const p of this.panesById.values()) p.paint?.();
-    }
-    this.applyChrome();
-    this.font = this.fontFromSettings();
-    const px = Math.round(this.font.size * this.fontScale * 10) / 10;
-    for (const p of this.panesById.values()) p.applySettings(px);
-    if (old["background-opacity"] !== this.settings["background-opacity"]) for (const p of this.panesById.values()) p.setTheme?.();
-    if (["theme", "match-system", "dark-theme", "light-theme"].some((k) => old[k] !== this.settings[k])) {
-      this.themeCfg = readThemes(this.settings).cfg;
-      this.applyTheme();
-    }
-    this.$usage.hidden = !this.settings["show-usage"];
-    this.$system.hidden = !this.settings["show-system"];
-    this.usage.render();
-    this.refresh();
-  }
-
-  // ------------------------------------------------------------ themes
-  /** themeCfg is {match, theme, dark, light}: one theme, or a pair that follows the system. */
-  themeProblems() {
-    return readThemes(this.settings).problems.map((message) => ({ line: 0, message }));
-  }
-
-  initTheme() {
-    this.preview = null;
-    this.themeCfg = readThemes(this.settings).cfg;
-    this.darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    this.darkQuery.addEventListener("change", () => {
-      if (!this.themeCfg.match) return;
-      this.applyTheme();
-      this.picker.systemChanged();
-    });
-    this.applyTheme();
-  }
-
-  /** From `maeve theme`: open the picker, or change the themes. */
-  themeMessage(msg) {
-    if (msg.action === "open") return this.picker.open();
-    if (msg.action !== "set") return;
-    let cfg = { ...this.themeCfg };
-    if (findTheme(msg.name)) cfg = { ...cfg, theme: findTheme(msg.name), match: false };
-    for (const kind of ["dark", "light"]) if (findTheme(msg[kind])) cfg = { ...cfg, [kind]: findTheme(msg[kind]), match: true };
-    if (typeof msg.match === "boolean") cfg = withMatch(cfg, msg.match);
-    this.setThemeCfg(cfg);
-  }
-
-  /** Which half of the pair the system calls for: only meaningful while matching it. */
-  systemKind() {
-    return this.darkQuery.matches ? "dark" : "light";
-  }
-
-  /** The theme name the settings call for right now. */
-  activeThemeName() {
-    const c = this.themeCfg;
-    return c.match ? c[this.systemKind()] : c.theme;
-  }
-
-  setThemeCfg(cfg) {
-    const changes = {};
-    for (const [k, key] of [["match", "match-system"], ["theme", "theme"], ["dark", "dark-theme"], ["light", "light-theme"]]) {
-      if (cfg[k] !== this.themeCfg[k]) changes[key] = cfg[k];
-    }
-    this.themeCfg = { ...cfg };
-    this.applyTheme();
-    if (Object.keys(changes).length) this.changeSettings(changes);
-  }
-
-  /** Show a theme without choosing it (the picker's preview); null goes back. */
-  previewTheme(name) {
-    this.preview = name;
-    this.applyTheme();
-  }
-
-  applyTheme() {
-    const name = this.preview || this.activeThemeName();
-    // native menus and scrollbars follow the theme. Matching the system leaves them to
-    // it, which also lets the prefers-color-scheme query report the system's setting
-    api.setAppearance(this.themeCfg.match ? "system" : getTheme(name).dark ? "dark" : "light");
-    const t = getTheme(name);
-    if (this.theme === t) return;
-    this.theme = t;
-    const root = document.documentElement;
-    for (const [k, v] of Object.entries(t.vars)) root.style.setProperty(k, String(v));
-    root.style.colorScheme = t.dark ? "dark" : "light";
-    document.body.classList.toggle("light", !t.dark);
-    if (t.fx) document.body.dataset.fx = t.fx;
-    else delete document.body.dataset.fx;
-    for (const p of this.panesById.values()) if (p.term && !p.ws.theme) p.setTheme();
-    this.system.draw(); // its colours are read from the theme
-    if (!this.seeThrough) api.setWindowBg(t.vars["--bg"]);
-  }
-
   setFontScale(s) {
     this.fontScale = Math.max(0.5, Math.min(3, Math.round(s * 10) / 10));
     const px = Math.round(this.font.size * this.fontScale * 10) / 10;
@@ -1470,302 +755,20 @@ class App {
     this.saveSoon();
   }
 
-  /** Close a workspace, asking first as the confirm-close setting says. */
-  async closeWs(ws) {
-    this.hidePreview();
-    if (this.closing === ws) return;
-    const how = this.settings["confirm-close"];
-    const busy = ws.panes.find((p) => p.vendors.length && paneState(p) !== "idle");
-    this.closing = ws;
-    const go = how === "never" || (!busy && how !== "always")
-      || await ask({ title: `Close ${ws.displayName()}?`, text: busy ? `${this.agentName(busy)} is in the middle of something there, and would be stopped.` : "Anything running in it will be stopped.", ok: "Close",
-        check: { text: "Don't show this again", on: () => this.changeSettings({ "confirm-close": "never" }) } });
-    this.closing = null;
-    if (!go) return;
-    if (this.allWs().includes(ws)) ws.close();
-  }
-
-  /** What changed in the repository, beside its terminals. */
-  reviewChanges(ws = this.cur) {
-    if (!ws) return;
-    const has = ws.panes.find((p) => p.kind === "review");
-    if (has) return this.focusPane(has);
-    ws.split("h", { review: ws.focused.cwd() });
-  }
-
-  /** The workspace's notes, beside its terminals. */
-  openNotes(ws = this.cur) {
-    if (!ws) return;
-    const has = ws.panes.find((p) => p.kind === "notes");
-    if (has) return this.focusPane(has);
-    ws.split("h", { notes: true });
-  }
-
-  /** The bar at the foot of the window. */
-  drawFoot() {
-    const on = this.settings["status-bar"];
-    if (this.$foot.hidden === on) {
-      this.$foot.hidden = !on;
-      for (const p of this.cur?.panes || []) p.refit();
-    }
-    if (!on) return;
-    const ws = this.cur;
-    const p = ws?.focused;
-    const cwd = p?.cwd() || "";
-    if (this.settings["status-command"] && !ws?.ssh && Date.now() - (this.footAt || 0) > (cwd === this.footCwd ? 5000 : 500)) {
-      this.footAt = Date.now();
-      this.footCwd = cwd;
-      api.statusCommand(cwd).then((text) => { this.footText = text; });
-    }
-    const last = p?.marks?.all.findLast((m) => m.output);
-    const parts = [
-      ws?.ssh ? `on ${ws.ssh}` : null, cwd.replace(this.env.home, "~"), ws?.branch ? `⎇ ${ws.branch}` : null, ws?.pr || null,
-      last ? (last.end ? (last.code === null ? null : last.code ? `✗ exit ${last.code}` : "✓") : "running") : null,
-    ].filter(Boolean);
-    const seen = JSON.stringify([parts, this.settings["status-command"] ? this.footText : ""]);
-    if (seen === this.footSeen) return;
-    this.footSeen = seen;
-    this.$foot.replaceChildren(...parts.map((text) => el("span", { text })), el("span.foot-own", { text: (this.settings["status-command"] && this.footText) || "" }));
-  }
-
-  async openWorktree(branch, cwd, opts) {
-    const ssh = opts.parent?.ssh || null;
-    const r = await api.worktree(cwd, branch, ssh);
-    if (r.error) throw new Error(r.error);
-    return { path: r.ok.path, ws: this.newWorkspace({ ...opts, cwd: r.ok.path, ssh, name: branch }) };
-  }
-
-  async newWorktree() {
-    const ws = this.cur;
-    if (!ws) return;
-    let text = "A branch in a folder of its own, so that two agents don't edit the same files. A new branch starts from the current commit.";
-    for (;;) {
-      const branch = await ask({ title: "New git worktree", text, input: true, placeholder: "Branch", ok: "Open" });
-      if (!branch) return;
-      try {
-        return await this.openWorktree(branch.trim(), ws.focused.cwd(), { parent: ws });
-      } catch (e) {
-        text = `That didn't work: ${e.message}`;
-      }
-    }
-  }
-
-  /** Servers it knows: those in use, and those in ~/.ssh/config. */
-  async knownHosts() {
-    return [...new Set([...this.allWs().map((ws) => ws.ssh).filter(Boolean), ...await api.sshHosts()])].slice(0, 20);
-  }
-
-  /** The same folder's twin elsewhere is a new workspace: say where. */
-  newLocalWorkspace() {
-    this.newWorkspace({ ssh: null, cwd: this.cur?.ssh ? this.env.home : undefined });
-  }
-
-  /** Work in this repository, on a server from now on. The workspace here stays. */
-  async continueOnServer(ws = this.cur) {
-    if (!ws) return;
-    if (ws.ssh) return this.notify(ws.focused, "", `This workspace is on ${ws.ssh} already`);
-    let text = "Sends this branch and what isn't committed yet, new files included, to the same folder on the server. Files that git ignores stay here.";
-    for (;;) {
-      const host = (await ask({ title: "Continue on a server", text, input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Send", suggest: await this.knownHosts() }))?.trim();
-      if (!host) return;
-      const r = await api.sendWork(ws.focused.cwd(), host);
-      if (r.ok) return this.newWorkspace({ ssh: host, cwd: r.ok.path, name: ws.name, parent: ws });
-      text = `That didn't work: ${r.error}`;
-    }
-  }
-
-  async bringBack(ws = this.cur) {
-    if (!ws) return;
-    if (!ws.ssh) return this.notify(ws.focused, "", "This workspace is on this computer already");
-    const ok = await ask({ title: "Bring this back?", text: `Gets the branch, and what isn't committed yet, from ${ws.ssh} into the same folder here. Nothing here is overwritten, and what runs there goes on.`, ok: "Bring back" });
-    if (!ok) return;
-    const r = await api.fetchWork(ws.focused.cwd(), ws.ssh);
-    if (r.error) return this.notify(ws.focused, "", `Couldn't bring it back: ${r.error}`);
-    const here = this.allWs().find((x) => !x.ssh && x.panes.some((p) => p.cwd() === r.ok.path));
-    if (here) this.select(here);
-    else this.newWorkspace({ ssh: null, cwd: r.ok.path, root: true, group: ws.group });
-  }
-
-  async newSshWorkspace() {
-    const ssh = await ask({
-      title: "New SSH workspace", text: "Its terminals keep running on the server, even while you aren't connected.",
-      input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Connect", suggest: await this.knownHosts(),
-    });
-    if (ssh) this.newWorkspace({ ssh: ssh.trim() });
-  }
-
-  // ---- files
-  /** The files pane, in the workspace's folder. */
-  openFiles({ ws = this.cur, find = false } = {}) {
-    if (!ws) return;
-    const root = ws.focused.cwd();
-    let p = ws.panes.find((x) => x.kind === "files");
-    if (p) this.focusPane(p);
-    else p = ws.split("h", { files: { dir: root } });
-    if (find) requestAnimationFrame(() => p.$find.focus());
-    return p;
-  }
-
-  /** A path clicked in a terminal: in the user's editor if there is one, else here. */
-  async openPath(file, line, ws) {
-    const own = this.settings["open-files-in"];
-    if (!own) return this.openFile(file, line, ws);
-    const { command, terminal } = editorCommand(own, file, line);
-    if (terminal) return ws.newTab({ cwd: ws.focused.cwd(), run: command });
-    if (ws.ssh) return this.openFile(file, line, ws); // out of reach for a program here
-    const r = await api.openEditor(command);
-    if (r.error) this.notify(ws.focused, "", `Couldn't open ${basename(file)}: ${r.error}`);
-  }
-
-  openFile(file, line = 0, ws = this.cur) {
-    const p = ws.panes.find((x) => x.kind === "files");
-    if (p) {
-      this.focusPane(p);
-      p.show(file, line);
-      return p;
-    }
-    const cwd = ws.focused.cwd();
-    return ws.split("h", { files: { dir: file.startsWith(`${cwd}/`) ? cwd : file.replace(/\/[^/]*$/, "") || "/", file, line } });
-  }
-
-  // ---- closed panes and workspaces, to have back
-  remember(ws, p) {
-    if (this.quitting) return;
-    const leaf = p.serialize ? p.serialize() : { cwd: p.cwd(), ...(p.name ? { name: p.name } : {}), ...(p.claude ? { claude: p.claude } : {}), ...(p.codex ? { codex: p.codex } : {}) };
-    delete leaf.id;
-    (this.closed ||= []).push({ leaf, ws, looks: { name: ws.name, ssh: ws.ssh, group: ws.group, color: ws.color, about: ws.about } });
-    if (this.closed.length > 30) this.closed.shift();
-  }
-
-  /** The pane closed last, back where it was if its workspace is still there. Its program
-   * is gone, but an agent's conversation goes on. */
-  /** Put a workspace away: its programs end, its layout and agents' conversations stay. */
-  async archive(ws) {
-    const busy = ws.panes.filter((p) => p.term && p.fg && !p.vendors.length).map((p) => p.fg);
-    if (ws.panes.some((p) => p.dirty)) return this.notify(ws.focused, "", "Save the file open in it first");
-    if (busy.length && !await ask({ title: `Archive ${ws.displayName()}?`, text: `This ends what runs in it: ${busy.join(", ")}`, ok: "Archive" })) return;
-    const { children, ...data } = savedWs(ws);
-    this.archived = [...(this.archived || []), { t: Date.now(), name: ws.displayName(), group: groupHead(ws.group), data }].slice(-100);
-    if (this.allWs().length === 1) this.newWorkspace({ root: true }); // or the window would close
-    await ws.close(true);
-    this.save();
-  }
-
-  async unarchive(a) {
-    this.archived = this.archived.filter((x) => x !== a);
-    const walk = async (n) => {
-      if (n?.tabs) for (const t of n.tabs) await walk(t.layout);
-      else if (n?.split) { await walk(n.a); await walk(n.b); }
-      else if (n && !a.data.ssh) n.run = (n.claude || n.codex ? await api.resumeCommand(n) : n.resume) || undefined;
-    };
-    await walk(a.data.layout);
-    this.adopt([{ ...a.group, collapsed: false, workspaces: [a.data] }]);
-  }
-
-  async reopen() {
-    const c = this.closed?.pop();
-    if (!c) return;
-    const { leaf, looks } = c;
-    // an agent's session: on a server the server resumes it
-    if (!looks.ssh && (leaf.claude || leaf.codex)) leaf.run = await api.resumeCommand(leaf);
-    if (this.allWs().includes(c.ws)) {
-      const t = c.ws._addTab(leaf);
-      this.registerPane(t.focused);
-      c.ws.showTab(t);
-      t.focused.attach();
-      this.select(c.ws);
-    } else {
-      const ws = this.addWs(new Workspace(this, { layout: leaf, name: looks.name, ssh: looks.ssh }), this.groups.includes(looks.group) ? looks.group : this.groups[0], {});
-      Object.assign(ws, { color: looks.color, about: looks.about });
-      this.select(ws);
-    }
-    this.saveSoon();
-  }
-
-  /** A number on each pane for a moment: typing it goes there. */
-  paneNumbers() {
-    const panes = panesIn(this.cur.root).slice(0, 9);
-    const signs = panes.map((p, i) => {
-      const s = el("div.pane-no", { text: String(i + 1) });
-      p.el.append(s);
-      return s;
-    });
-    const done = () => {
-      clearTimeout(timer);
-      signs.forEach((s) => s.remove());
-      window.removeEventListener("keydown", key, true);
-    };
-    const key = (e) => {
-      if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
-      done();
-      const p = panes[+e.key - 1];
-      if (!p && e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      p?.focus();
-    };
-    const timer = setTimeout(done, 3000);
-    window.addEventListener("keydown", key, true);
-  }
-
-  // ---- saved layouts
-  async saveLayout(ws = this.cur) {
-    if (!ws) return;
-    const name = await ask({ title: "Save layout", text: "The tabs and splits of this workspace, with the agents and commands running in them now. Open it from the command palette, in any folder.", input: true, value: ws.name || "", ok: "Save" });
-    if (!name) return;
-    const r = await api.saveLayout(name.trim(), ws.serialize(true), ws.focused.cwd());
-    if (r.error) this.notify(ws.focused, "", `Couldn't save the layout: ${r.error}`);
-  }
-
-  async openLayout(name, { cwd = this.cur?.focused?.cwd() || this.env.home, ssh = null, select = true, confirmed = false } = {}) {
-    const r = await api.loadLayout(name, cwd);
-    if (r.error) throw new Error(r.error);
-    // a project's layout is someone else's commands
-    if (!confirmed && r.ok.from !== "yours" && r.ok.commands.length && !await ask({ title: `Open "${name}" from ${r.ok.from}?`, text: `It runs:\n${r.ok.commands.join("\n")}`, ok: "Open" })) return null;
-    const ws = this.addWs(new Workspace(this, { layout: r.ok.layout, name, ssh }), this.cur?.group || this.groups[0], { after: this.cur && !this.cur.parent ? this.cur : null });
-    if (select) this.select(ws);
-    else this.mountWs(ws);
-    this.refresh();
-    this.saveSoon();
-    return ws;
-  }
-
-  /** A link that was clicked: where the settings say, or with Shift the other place. */
-  openLink(url, ws, e) {
-    if (/^https?:/i.test(url) && (this.settings["open-links-in"] === "maeve") !== !!e?.shiftKey) this.openBrowser(url, ws);
-    else api.openExternal(url);
-  }
-
-  /** A page beside the terminals: in the workspace's browser pane, or a new one. */
-  openBrowser(url = null, ws = this.cur) {
-    if (!ws) return;
-    const has = ws.panes.find((p) => p.kind === "browser");
-    this.select(ws);
-    if (!has) return ws.split("h", { url: url || "about:blank" });
-    if (url) has.go(url);
-    requestAnimationFrame(() => (url ? has.focus() : has.$url.focus()));
-    return has;
-  }
-
   openFind(p) {
-    if (p.kind === "review") return;
-    if (p.kind === "files" && !p.finder) return p.$find.focus();
     p.el.querySelector(".find")?.remove();
     const input = el("input.find-input", { placeholder: "Find", spellcheck: "false" });
     const close = () => {
       bar.remove();
-      if (p.finder) p.finder.clear();
-      else if (page) p.view.stopFindInPage("clearSelection");
-      else p.search.clearDecorations();
+      p.search.clearDecorations();
       p.focus();
     };
-    const page = p.kind === "browser";
-    const go = (back) => (p.finder ? p.finder.go(input.value, back) : page ? input.value && p.view.findInPage(input.value, { forward: !back }) : back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
+    const go = (back) => (back ? p.search.findPrevious(input.value) : p.search.findNext(input.value));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") close();
       else if (e.key === "Enter") go(e.shiftKey);
     });
-    input.addEventListener("input", () => { if (!page && !p.finder) this.lastFind = input.value; go(false); });
+    input.addEventListener("input", () => go(false));
     const bar = el("div.find", input,
       el("button.tool", { title: "Previous", on: { click: () => go(true) } }, "↑"),
       el("button.tool", { title: "Next", on: { click: () => go(false) } }, "↓"),
@@ -1776,7 +779,7 @@ class App {
 
   refocus() {
     requestAnimationFrame(() => {
-      if (!this.editing && !this.settingsPanel.isOpen && !/^(INPUT|WEBVIEW)$/.test(document.activeElement?.tagName) && !document.activeElement?.closest(".rv-write")) this.cur?.focused?.focus();
+      if (!this.editing && document.activeElement?.tagName !== "INPUT") this.cur?.focused?.focus();
     });
   }
 
@@ -1790,11 +793,9 @@ class App {
   }
 
   refresh(force = false) {
-    // an agent waiting for an answer counts once, seen or not, until it gets one
-    const unread = new Set([...this.notes.filter((n) => !n.read && !n.pane.asking), ...this.alerts.asking()]).size;
+    const unread = this.notes.filter((n) => !n.read).length;
     this.$bellCount.textContent = unread ? String(unread) : "";
     api.badge(unread);
-    this.drawFoot();
     this.$title.textContent = this.cur ? this.cur.displayName() : "";
     document.title = this.cur ? `${this.cur.displayName()} — Maeve` : "Maeve";
     for (const ws of this.allWs()) this.refreshProgressClass(ws);
@@ -1822,26 +823,11 @@ class App {
       this._listHtml = html;
       this.$list.replaceChildren(...rows);
     }
-    this.drawMinis();
-    this.cur?.drawTabs();
-    if (this.alerts.isOpen) this.alerts.fill();
+    if (this.$notes.classList.contains("open")) this.fillNotes();
     const input = this.$list.querySelector("input.rename");
     if (input) {
       input.focus();
       input.select();
-    }
-  }
-
-  /** The live previews in the rows. They keep their canvas when the rows are rebuilt. */
-  drawMinis() {
-    if (document.hidden) return;
-    const view = this.$list.getBoundingClientRect();
-    const byId = new Map(this.allWs().map((ws) => [ws.id, ws]));
-    for (const holder of this.$list.querySelectorAll(".ws-mini")) {
-      const ws = byId.get(holder.dataset.ws);
-      const r = holder.getBoundingClientRect();
-      if (!ws || r.bottom < view.top - 100 || r.top > view.bottom + 100) continue;
-      (ws.mini ||= new Mini(this, ws)).show(holder);
     }
   }
 
@@ -1928,48 +914,19 @@ class App {
     return row;
   }
 
-  /** GitHub Actions for the workspace's branch; a click opens the run. */
-  ciLine(ws) {
-    const { state, workflow, detail, title } = ws.ci;
-    const icon = { passed: "✓", failed: "✕", waiting: "!", queued: "○", cancelled: "⊘" }[state];
-    return el(`div.ws-ci.ci-${state}`, { title },
-      state === "running" ? el("span.spinner") : el("span.ci-icon", { text: icon }),
-      el("span.ci-text", {
-        text: `${workflow} ${state}${detail ? ` · ${detail}` : ""}`,
-        on: {
-          click: (e) => { e.stopPropagation(); if (ws.ci) api.openExternal(ws.ci.url); },
-          dblclick: (e) => e.stopPropagation(),
-        },
-      }));
-  }
-
   wsRow(ws, depth = 0, last = false) {
     const editing = this.editing?.ws === ws;
     const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
-    const tickets = this.ticketsOf(ws);
-    const tests = this.failingTests(ws);
     const parts = [];
-    const link = ws.ssh && this.links.get(ws.ssh)?.state;
     const cwd = (ws.focused || ws.panes[0])?.cwd();
-    if (ws.branch && this.settings["show-git"]) {
+    if (ws.branch) {
       parts.push(`⎇ ${ws.branch}`);
       if (ws.pr) parts.push(ws.pr);
-    } else if (cwd && cwd !== this.env.home && cwd !== "~") parts.push(ws.ssh ? cwd : cwd.replace(this.env.home, "~"));
+    } else if (cwd && cwd !== this.env.home) parts.push(cwd.replace(this.env.home, "~"));
+    if (ws.ports.length) parts.push(ws.ports.slice(0, 4).map((p) => `:${p}`).join(" "));
     if (ws.panes.length > 1) parts.push(`${ws.panes.length} panes`);
-    const ports = !this.settings["show-ports"] ? [] : ws.ports.slice(0, 4).map(({ port, name }) => el("button.ws-port", {
-      text: `${name ? `${name} ` : ""}:${port}`,
-      title: `${name || "A program"} is serving on port ${port}${ws.ssh ? ` of ${ws.ssh}` : ""}. Click to open it here${ws.ssh ? "" : " (Ctrl or Cmd: in your own browser)"}`,
-      on: {
-        click: (e) => {
-          e.stopPropagation();
-          if ((e.ctrlKey || e.metaKey) && !ws.ssh) api.openExternal(`http://localhost:${port}`);
-          else this.openBrowser(`http://localhost:${port}`, ws);
-        },
-        dblclick: (e) => e.stopPropagation(),
-      },
-    }));
-    if (!parts.length && !ports.length) {
+    if (!parts.length) {
       const t = (ws.focused || ws.panes[0])?.title;
       if (t) parts.push(t);
     }
@@ -1979,7 +936,7 @@ class App {
     const pills = statuses.map(({ pane, key, st }) => {
       const v = pane.vendors.includes(key) ? key : null;
       if (v) pillFor.add(v);
-      const color = resolveColor(statusColour(this.statusColours, st.value) || st.color);
+      const color = resolveColor(st.color);
       // while it works, the agent's own word for it instead of "Running"
       const value = v && st.icon === "spinner" && pane.activityWord ? pane.activityWord : st.value;
       return el("span.pill", {
@@ -1990,14 +947,13 @@ class App {
       st.icon === "spinner" ? el("span.spinner") : st.icon && st.icon.length <= 2 ? el("span", { text: st.icon }) : null,
       el("span", { text: value }));
     });
-    const working = resolveColor(this.statusColours.running) || "#98c379";
     for (const v of vendors) {
       if (pillFor.has(v)) continue;
       // agents without hooks (Codex, Gemini, ...): their spinner word shows they're working
       const word = ws.panes.find((p) => p.vendors.includes(v) && p.activityWord)?.activityWord;
-      const label = (v === "other" && ws.panes.find((p) => p.other)?.other) || VENDORS[v]?.label || v;
+      const label = VENDORS[v]?.label || v;
       pills.unshift(word
-        ? el("span.pill", { title: `${label}: ${word}`, style: { color: working, background: `${working}29` } },
+        ? el("span.pill", { title: `${label}: ${word}`, style: { color: "#98c379", background: "#98c37929" } },
           vendorIcon(v, 11), el("span.spinner"), el("span", { text: word }))
         : el("span.pill.plain", { title: `${label} running` }, vendorIcon(v, 11), el("span", { text: label })));
     }
@@ -2016,7 +972,7 @@ class App {
     const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}${depth ? ".child" : ""}${last ? ".last" : ""}`, {
       draggable: !editing ? "true" : null,
       style: {
-        ...(ws.colour() ? { [this.flat ? "borderTopColor" : "borderLeftColor"]: ws.colour() } : {}),
+        ...(ws.group.name != null ? { borderLeftColor: GROUP_COLORS[ws.group.color] } : {}),
         "--depth": String(depth),
       },
       on: {
@@ -2053,48 +1009,23 @@ class App {
         },
         mouseenter: () => this.schedulePreview(ws, row),
         mouseleave: () => this.hidePreview(),
-        mousedown: (e) => { if (e.button === 1) e.preventDefault(); }, // no autoscroll
-        auxclick: (e) => { if (e.button === 1 && !editing) this.closeWs(ws); },
       },
     },
     el("div.ws-top",
-      editing ? null : el("button.ws-close", {
-        text: "✕", title: "Close workspace (or middle-click it)", "aria-label": `Close ${ws.displayName()}`, tabindex: "-1",
-        on: { click: (e) => { e.stopPropagation(); this.closeWs(ws); }, dblclick: (e) => e.stopPropagation() },
-      }),
       ws.children.length ? el("span.twisty", {
         title: ws.collapsed ? "Expand" : "Collapse",
         text: ws.collapsed ? "▸" : "▾",
         on: { click: (e) => { e.stopPropagation(); this.toggleSubtree(ws); }, dblclick: (e) => e.stopPropagation() },
       }) : null,
-      ws.icon && !editing ? el("span.ws-icon", { text: ws.icon }) : null,
       editing ? this.renameInput(ws.name || ws.displayName()) : el("span.ws-title", { text: ws.displayName() }),
       hidden.length ? el("span.ws-folded", {
         title: hidden.map((c) => c.displayName()).join("\n"),
         text: `+${hidden.length}`,
       }) : null,
-      ws.ssh ? el(`span.ws-place${link === "connected" ? "" : ".down"}`, {
-        text: `⇅ ${ws.ssh.replace(/^.*@/, "")}${link === "connected" ? "" : link === "connecting" ? "…" : " off"}`,
-        title: `Runs on ${ws.ssh}, and goes on there without this computer.${link === "connected" ? "" : link === "connecting" ? " Connecting." : " Not connected now."}`,
-      }) : null,
-      ws.muted ? el("span.ws-pin", { text: "muted", title: "No notifications from here" }) : null,
-      ws.pinned ? el("span.ws-pin", { text: "⌃", title: "Pinned" }) : null,
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
-    ws.about ? el("div.ws-about", { text: ws.about, title: ws.about }) : null,
     pills.length ? el("div.pills", pills) : null,
-    parts.length || ports.length ? el("div.ws-meta.with-ports", parts.length ? el("span", { text: parts.join("  ·  ") }) : null, ports) : null,
-    this.settings["show-tickets"] && tickets.length ? el("div.ws-tickets", tickets.map((t) => el("button.ws-ticket", {
-      title: `${t.title ? `${t.key}: ${t.title}\n` : ""}${t.url || "Click to say where your Jira is"}`,
-      on: {
-        click: (e) => { e.stopPropagation(); this.openTicket(ws, t, e); },
-        dblclick: (e) => e.stopPropagation(),
-        contextmenu: (e) => { e.preventDefault(); e.stopPropagation(); this.ticketMenu(ws, t); },
-      },
-    }, el("b", { text: t.key }), t.title ? el("span", { text: t.title }) : null))) : null,
-    tests ? this.testsLine(ws, tests) : null,
-    ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
-    cmds.length && this.settings["show-commands"] ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
-    this.settings["show-preview"] ? el("div.ws-mini", { "data-ws": ws.id, style: { height: `${miniHeight}px` } }) : null,
+    parts.length ? el("div.ws-meta", { text: parts.join("  ·  ") }) : null,
+    cmds.length ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
     prog ? el("div.ws-progress",
       el(`div.bar${hint === 2 ? ".error" : hint === 4 ? ".paused" : hint === 3 ? ".busy" : ""}`,
         el("div.fill", { style: { width: `${Math.max(0, Math.min(1, prog.value)) * 100}%` } })),
@@ -2110,7 +1041,6 @@ class App {
   // ------------------------------------------------------------ hover preview
   schedulePreview(ws, row) {
     clearTimeout(this._prevT);
-    if (!this.settings["hover-preview"]) return;
     const rect = row.getBoundingClientRect();
     this._prevT = setTimeout(() => this.showPreview(ws, rect), 450);
   }
@@ -2128,10 +1058,8 @@ class App {
       box.append(el("pre.preview-body", { text: p.snapshot() || "(empty)" }));
     }
     if (ws.panes.length > shown.length) box.append(el("div.preview-head", { text: `+${ws.panes.length - shown.length} more panes` }));
-    const left = this.flat ? Math.min(r.left, innerWidth - 480) : document.body.classList.contains("at-right") ? r.left - 480 : r.right + 8;
-    box.style.left = `${Math.max(8, left)}px`;
-    box.style.top = this.flat && r.top < innerHeight / 2 ? `${r.bottom + 8}px` : this.flat ? "auto" : `${Math.max(8, Math.min(r.top, innerHeight - 380))}px`;
-    box.style.bottom = this.flat && r.top >= innerHeight / 2 ? `${innerHeight - r.top + 8}px` : "auto";
+    box.style.left = `${r.right + 8}px`;
+    box.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 380))}px`;
     box.classList.add("show");
   }
 
@@ -2155,7 +1083,7 @@ function setGroup(ws, group) {
 
 function dropZone(row, e) {
   const r = row.getBoundingClientRect();
-  const y = document.body.classList.contains("side-flat") ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+  const y = (e.clientY - r.top) / r.height;
   return y < 0.25 ? "above" : y > 0.75 ? "below" : "into";
 }
 
@@ -2166,11 +1094,6 @@ const ICONS = {
   folder: "M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10.9a1 1 0 0 1-1-1zM8 7.5v4M6 9.5h4",
   "split-right": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 3v10",
   "split-down": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM1.5 8h13",
-  "folder-tree": "M2.5 2.5h4v3h-4zM9.5 6.5h4v3h-4zM9.5 11h4v3h-4zM4.5 5.5v7h5M4.5 8h5",
-  diff: "M8 2.5v6M5 5.5h6M5 12.5h6",
-  globe: "M8 2.2a5.8 5.8 0 1 0 0 11.6a5.8 5.8 0 1 0 0-11.6zM2.4 8h11.2M8 2.2c4 3.6 4 8 0 11.6c-4-3.6-4-8 0-11.6",
-  palette: "M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.4-.7 1.1-1.4-.3-.9.3-1.8 1.3-1.8h1.5a1.9 1.9 0 0 0 1.9-1.9C13.8 4.9 11.3 2.2 8 2.2zM5 8h.01M6.3 5.2h.01M9.4 4.8h.01",
-  gear: "M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6zM6 9.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6z",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 13.8a1.6 1.6 0 0 0 3 0",
 };
 function svgIcon(name) {
