@@ -72,10 +72,22 @@ test("agents without hooks have a status; muting; own editor, folder, tabs, pane
   });
   assert.equal(missing, 1);
 
+  // a terminal that takes the focus late doesn't get what is typed in a dialog
+  const late = await win.evaluate(async () => {
+    const w = window.__maeve.cur;
+    w.showTab(w.tab);
+    w.renameTab();
+    await new Promise((r) => setTimeout(r, 200));
+    const typed = document.activeElement.className;
+    document.querySelector(".dlg-back button").click();
+    return [typed, w.focused.hasFocus()];
+  });
+  assert.deepEqual(late, ["dlg-input", true]);
+
   // tabs with a name and colour, kept; panes in turn
   await win.dblclick(".tab.on .tab-name");
   await win.fill(".dlg-input", "server");
-  await win.press(".dlg-input", "Enter"); // the new tab's terminal may take the focus late
+  await win.press(".dlg-input", "Enter");
   await win.waitForFunction(() => document.querySelector(".tab.on .tab-name")?.textContent === "server", null, { timeout: 10_000 }).catch(async () => {
     assert.fail(await win.evaluate(() => JSON.stringify([document.querySelector(".tabs")?.textContent, !!document.querySelector(".dlg"), document.activeElement.className, window.__maeve.cur.tabs.map((t) => t.name), window.__maeve.cur.panes.map((p) => p.text(6))])));
   });

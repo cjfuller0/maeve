@@ -12,8 +12,16 @@ export function ask(opts) {
 
 function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", value = "", empty = false, suggest = [], also = null, check = null }) {
   return new Promise((resolve) => {
-    const before = document.activeElement;
+    let before = document.activeElement;
+    // a terminal that takes the focus late (its tab was just shown, say) gets it afterwards:
+    // what is typed is for the dialog
+    const keep = (e) => {
+      if (back.contains(e.target)) return void (at = e.target);
+      before = e.target;
+      at.focus();
+    };
     const done = (v) => {
+      document.removeEventListener("focusin", keep);
       back.remove();
       before?.focus?.();
       resolve(v);
@@ -54,7 +62,9 @@ function show({ title, text, ok = "OK", secret = false, input = false, placehold
         },
       },
     }, box);
+    let at = field || yes; // what has the focus in it
     document.body.append(back);
+    document.addEventListener("focusin", keep);
     (field || yes).focus();
   });
 }
