@@ -922,7 +922,7 @@ function wireIpc() {
   let looking = null; // one look at a time, for all windows
   ipcMain.handle("tickets:look", (_e, panes) => {
     const all = panes.map((p) => ({ ...p, codex: codexLogs.get(p.id) || null }));
-    return (looking = Promise.resolve(looking).then(() => tickets.look(all, settings.values["jira-url"])).catch(() => ({})));
+    return (looking = Promise.resolve(looking).then(async () => ({ tickets: await tickets.look(all, settings.values["jira-url"]), runs: tickets.runs })).catch(() => ({ tickets: {}, runs: {} })));
   });
   const history = new History(HOME);
   ipcMain.handle("history:search", (_e, q) => history.search(String(q)));

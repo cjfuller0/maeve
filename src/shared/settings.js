@@ -84,6 +84,7 @@ const SETTINGS = [
   { key: "show-git", type: "bool", default: true, label: "Branch and pull request", help: "Show them on each workspace" },
   { key: "show-tickets", type: "bool", default: true, label: "Jira tickets", help: "Link to those that an agent's conversation or the branch is about" },
   { key: "jira-url", type: "text", default: null, valid: (s) => (readSite(s) ? { value: readSite(s) } : { error: `"${s}" is not an address like https://example.atlassian.net` }), label: "Your Jira", help: "Its address. auto: found out from links in your conversations", when: { "show-tickets": true } },
+  { key: "show-tests", type: "bool", default: true, label: "Failing tests", help: "Say in amber when tests that you or an agent ran here fail, before CI does" },
   { key: "show-ci", type: "bool", default: true, label: "CI status", help: "Look up GitHub Actions with the gh command" },
   { key: "show-ports", type: "bool", default: true, label: "Listening ports", help: "Show ports opened by programs in the workspace" },
   { key: "show-commands", type: "bool", default: true, label: "Running commands", help: "Show what each terminal is running" },

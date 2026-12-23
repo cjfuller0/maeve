@@ -11,6 +11,7 @@ import { shortcuts, readKeyList, pressed, numberKeys, IN_BROWSER } from "../shar
 import { readHighlights } from "../shared/highlights.js";
 import { oneLine } from "../shared/text.js";
 import { readSite } from "../shared/tickets.js";
+import { TestRuns, failing, testCommands } from "../shared/tests.js";
 import { NAMES as COLOURS, readColour, readFolderColours, readStatusColours, statusColour } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
@@ -672,6 +673,7 @@ class App {
       },
       null,
       ws.ssh ? { id: "back", label: "Bring Back to This Computer…" } : { id: "send", label: "Continue on a Server…" },
+      ...(this.failingTests(ws) ? [{ id: "tests", label: "Forget the Failing Tests" }] : []),
       ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
       { id: "archive", label: "Archive" },
@@ -702,7 +704,10 @@ class App {
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
     else if (id === "send") this.continueOnServer(ws);
     else if (id === "back") this.bringBack(ws);
-    else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
+    else if (id === "tests") {
+      ws.testsForgotten = Date.now();
+      this.refresh(true);
+    } else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
     else if (id === "close") this.closeWs(ws);
   }
 
@@ -976,6 +981,7 @@ class App {
       if (git && id in git) p.git = git[id];
       // what the agent says it's doing, in its own word (Nucleating, Working, ...)
       p.activityWord = p.vendors.length ? p.activity() : null;
+      this.checkTests(p);
       if (p.vendors.length) this.checkQuestion(p);
       else p.asking = null;
       // an agent whose hooks we don't get: when its spinner has been gone for a while, it's done
@@ -1004,9 +1010,42 @@ class App {
     this.refresh();
   }
 
-  /** Ask which tickets the agents' conversations are about, every few seconds. */
+  /** The last command in a terminal: were it tests, how did they go? */
+  checkTests(p) {
+    const m = p.marks?.alive().findLast((x) => x.output);
+    if (!m?.end || p.testsAt === m) return;
+    p.testsAt = m;
+    const { command, output, code } = p.marks.read(m);
+    if (testCommands(command).length) (p.testRuns ||= new TestRuns()).add(command, output, code);
+  }
+
+  /** The tests that fail here, or null: CI that failed is worse, and says so instead. */
+  failingTests(ws) {
+    if (!this.settings["show-tests"] || (this.settings["show-ci"] && ws.ci?.state === "failed")) return null;
+    const runs = ws.panes.flatMap((p) => [...(p.agentRuns || []), ...(p.testRuns?.list() || [])]);
+    return failing(runs, Date.now(), Math.max(ws.testsForgotten || 0, ws.ci?.state === "passed" ? ws.ci.at : 0));
+  }
+
+  testsLine(ws, { core, count, t }) {
+    return el("div.ws-ci.tests-failed", { title: `${core}\n${ago(t)}. Goes away when they pass.` },
+      el("span.ci-icon", { text: "▲" }),
+      el("span.ci-text", {
+        text: `Tests failing locally${count ? ` · ${count}` : ""} · ${core}`,
+        on: {
+          click: (e) => {
+            e.stopPropagation();
+            const p = ws.panes.find((x) => [...(x.agentRuns || []), ...(x.testRuns?.list() || [])].some((r) => r.core === core && r.t === t));
+            if (p) this.focusPane(p);
+          },
+          dblclick: (e) => e.stopPropagation(),
+        },
+      }));
+  }
+
+  /** Ask what the agents' logs say, every few seconds: the tickets they are about, and the
+   * tests that were run. */
   async lookForTickets() {
-    if (!this.settings["show-tickets"] || this.lookingForTickets || Date.now() - (this.ticketsAt || 0) < 4000) return;
+    if (!(this.settings["show-tickets"] || this.settings["show-tests"]) || this.lookingForTickets || Date.now() - (this.ticketsAt || 0) < 4000) return;
     // one whose agent is gone keeps what was found
     const panes = [...this.panesById.values()].filter((p) => p.term && p.vendors.length);
     if (!panes.length) return;
@@ -1017,7 +1056,10 @@ class App {
       id: p.id, claude: p.vendors.includes("claude") && !p.ws.ssh ? p.claude : null, agent: p.vendors[0], branch: p.git?.branch || null, screen: own(p) ? null : p.text(Infinity).slice(-60_000),
     })));
     this.lookingForTickets = false;
-    for (const p of panes) if (found[p.id]) p.tickets = found[p.id];
+    for (const p of panes) {
+      if (found.tickets[p.id]) p.tickets = found.tickets[p.id];
+      if (found.runs[p.id]) p.agentRuns = found.runs[p.id];
+    }
     this.refreshSoon();
   }
 
@@ -1906,6 +1948,7 @@ class App {
     const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
     const tickets = this.ticketsOf(ws);
+    const tests = this.failingTests(ws);
     const parts = [];
     const link = ws.ssh && this.links.get(ws.ssh)?.state;
     const cwd = (ws.focused || ws.panes[0])?.cwd();
@@ -2048,6 +2091,7 @@ class App {
         contextmenu: (e) => { e.preventDefault(); e.stopPropagation(); this.ticketMenu(ws, t); },
       },
     }, el("b", { text: t.key }), t.title ? el("span", { text: t.title }) : null))) : null,
+    tests ? this.testsLine(ws, tests) : null,
     ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
     cmds.length && this.settings["show-commands"] ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
     this.settings["show-preview"] ? el("div.ws-mini", { "data-ws": ws.id, style: { height: `${miniHeight}px` } }) : null,

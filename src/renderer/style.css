@@ -163,6 +163,7 @@ body.side-flat .ws-row.selected:not([style*="border-top-color"]) { border-top-co
 .ci-text:hover { text-decoration: underline; }
 .ci-passed .ci-icon { color: var(--green); }
 .ci-failed { color: var(--red); }
+.tests-failed { color: #f0a030; }
 .ci-running .spinner, .ci-waiting { color: var(--yellow); }
 .log-info { color: var(--muted); }
 .log-progress { color: var(--blue); }

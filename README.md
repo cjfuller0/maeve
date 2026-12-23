@@ -62,6 +62,9 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Holidays**: decorations for Halloween, Thanksgiving, Christmas, New Year, Valentine's Day and
   Easter, each around its date. The button at the top of the sidebar, there while they are up, turns them
   off or picks another; so does the `holiday` setting.
+- **Failing tests**, in amber, before CI finds out: when tests that you or an agent ran on this
+  computer fail, the workspace says so until they pass. A CI failure, in red, goes before it.
+  It knows npm, node, pytest, jest, vitest, cargo, go and most others (`show-tests`).
 - **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, and the GPU
   (`show-gpu`: `always`, `never`, or `auto` for only while a local model is loaded in Ollama,
   llama.cpp, vLLM, LM Studio, MLX and others).

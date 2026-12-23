@@ -1,10 +1,11 @@
-// The Jira tickets that agents' conversations are about, from their own logs. Read-only, and
-// nothing is asked of Jira: a link is all it takes.
+// The Jira tickets that agents' conversations are about, and how the tests they ran went, from
+// their own logs. Read-only, and nothing is asked of Jira: a link is all it takes.
 "use strict";
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { Tickets, readSite } = require("../shared/tickets");
+const { TestRuns, testCommands } = require("../shared/tests");
 
 const HEAD = 2 << 20; // of a long log, its start (what the user asked for)...
 const TAIL = 6 << 20; // ...and its latest part
@@ -19,8 +20,32 @@ const plain = (content) => (typeof content === "string" ? content : Array.isArra
 /** Without what Claude Code adds to a prompt: a project's own notes can name any ticket. */
 const typed = (text) => text.replace(/<(system-reminder|local-command-stdout)>[^]*?<\/\1>/g, "");
 
-/** One line of a log -> what it says: calls say(text, rank) and answer(text) for Jira tools. */
-function readLine(line, tools, say, answer) {
+/** The command in a Codex tool call: {cmd} or {command: ["bash", "-lc", "..."]}. */
+function codexCommand(args) {
+  try {
+    const { cmd, command } = JSON.parse(args);
+    const c = cmd ?? command;
+    return Array.isArray(c) ? String(c[c.length - 1] || "") : String(c || "");
+  } catch {
+    return "";
+  }
+}
+
+/** {output, code} of a Codex tool call: newer ones say it in words, older ones in JSON. */
+function codexResult(text) {
+  try {
+    const d = JSON.parse(text);
+    if (typeof d?.output === "string") return { output: d.output, code: d.metadata?.exit_code ?? null };
+  } catch {
+    /* words */
+  }
+  const code = text.match(/^(?:Process exited with code|Exit code:?) (-?\d+)/m)?.[1];
+  return { output: text, code: code === undefined ? null : +code };
+}
+
+/** One line of a log -> what it says: calls say(text, rank), answer(text) for Jira tools and
+ * ran(command, output, code, time) for tests. */
+function readLine(line, tools, say, answer, tests = new Map(), ran = () => {}) {
   if (!/[A-Z0-9_]-\d|jira|atlassian|tool_use|function_call/i.test(line)) return;
   let d;
   try {
@@ -29,19 +54,33 @@ function readLine(line, tools, say, answer) {
     return; // cut off
   }
   if (d.isMeta || d.isSidechain || d.isCompactSummary) return;
+  const finish = (id, output, code) => {
+    const command = tests.get(id);
+    if (!command) return;
+    tests.delete(id);
+    ran(command, output, code, Date.parse(d.timestamp) || 0);
+  };
   // Claude Code
   if (d.type === "user") {
     const { content } = d.message || {};
     if (typeof content === "string") return say(typed(content), 3);
     for (const c of content || []) {
       if (c.type === "text") say(typed(c.text || ""), 3);
-      else if (c.type === "tool_result" && tools.delete(c.tool_use_id)) answer(plain(c.content));
+      else if (c.type === "tool_result") {
+        const text = plain(c.content);
+        // no: denied, or still going in the background
+        const code = !c.is_error ? 0 : text.match(/^(?:Error: )?Exit code (\d+)/)?.[1];
+        if (tests.has(c.tool_use_id) && (code === undefined || /^Command (?:running|was moved)/.test(text))) tests.delete(c.tool_use_id);
+        finish(c.tool_use_id, text, Number(code));
+        if (tools.delete(c.tool_use_id)) answer(text);
+      }
     }
   } else if (d.type === "assistant") {
     for (const c of d.message?.content || []) {
       if (c.type === "text") say(c.text || "", 1);
       else if (c.type === "tool_use" && (JIRA.test(c.name) || c.name === "Bash")) {
         const asked = c.name === "Bash" ? jiraCommands(c.input?.command) : `jira ${Object.values(c.input || {}).filter((v) => typeof v === "string").join(" ")}`;
+        if (c.name === "Bash" && testCommands(c.input?.command).length) tests.set(c.id, c.input.command);
         if (!asked) continue;
         tools.add(c.id);
         say(asked, 3);
@@ -54,6 +93,12 @@ function readLine(line, tools, say, answer) {
   } else if (d.type === "response_item") {
     const p = d.payload || {};
     const asked = p.type !== "function_call" ? "" : JIRA.test(`${p.namespace || ""} ${p.name}`) ? `jira ${p.arguments || ""}` : jiraCommands(p.arguments);
+    if (p.type === "function_call" && testCommands(codexCommand(p.arguments)).length) tests.set(p.call_id, codexCommand(p.arguments));
+    if (p.type === "function_call_output" && tests.has(p.call_id)) {
+      const { output, code } = codexResult(plain(p.output?.content || p.output));
+      if (code === null) tests.delete(p.call_id);
+      else finish(p.call_id, output, code);
+    }
     if (asked) {
       tools.add(p.call_id);
       say(asked, 3);
@@ -107,7 +152,7 @@ class TicketWatch {
 
   async follow(key, file) {
     let st = this.logs.get(key);
-    if (!st) this.logs.set(key, st = { file, offset: 0, rest: Buffer.alloc(0), tickets: new Tickets(this.known), tools: new Set() });
+    if (!st) this.logs.set(key, st = { file, offset: 0, rest: Buffer.alloc(0), tickets: new Tickets(this.known), tools: new Set(), tests: new Map(), runs: new TestRuns() });
     if (st.busy) return st.tickets;
     st.busy = true;
     let fd;
@@ -124,7 +169,8 @@ class TicketWatch {
         const end = all.lastIndexOf(10) + 1;
         st.rest = all.subarray(end);
         for (const line of all.toString("utf8", 0, end).split("\n")) {
-          readLine(line, st.tools, (text, rank) => st.tickets.read(text, rank), (text) => { st.tickets.read(text.slice(0, 200_000), 1, true); st.tickets.titles(text.slice(0, 200_000)); });
+          readLine(line, st.tools, (text, rank) => st.tickets.read(text, rank), (text) => { st.tickets.read(text.slice(0, 200_000), 1, true); st.tickets.titles(text.slice(0, 200_000)); },
+            st.tests, (...run) => st.runs.add(...run));
         }
         await new Promise((r) => setImmediate(r));
       }
@@ -143,12 +189,16 @@ class TicketWatch {
     if (readSite(site)) this.known.site = readSite(site);
     const out = {};
     const used = new Set();
+    this.runs = {}; // pane -> how the tests its agent ran went
     for (const p of panes) {
       const file = p.codex || this.claudeLog(p.claude);
       const key = file ? (p.codex ? `codex:${file}` : `claude:${p.claude}`) : `screen:${p.id}:${p.agent || ""}`;
       used.add(key);
       let tickets;
-      if (file) tickets = await this.follow(key, file);
+      if (file) {
+        tickets = await this.follow(key, file);
+        this.runs[p.id] = this.logs.get(key).runs.list();
+      }
       else {
         const st = this.logs.get(key) || { tickets: new Tickets(this.known) };
         this.logs.set(key, st);
