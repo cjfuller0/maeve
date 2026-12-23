@@ -73,11 +73,23 @@ const COMMANDS = {
   "focus-right": ["Focus Pane Right", "Cmd+Alt+Right", "Ctrl+Alt+Right"],
   "focus-up": ["Focus Pane Up", "Cmd+Alt+Up", "Ctrl+Alt+Up"],
   "focus-down": ["Focus Pane Down", "Cmd+Alt+Down", "Ctrl+Alt+Down"],
+  "next-pane": ["Focus Next Pane", "Cmd+Alt+]", "Ctrl+Alt+]"],
+  "prev-pane": ["Focus Previous Pane", "Cmd+Alt+[", "Ctrl+Alt+["],
+  "rename-tab": ["Rename Tab…", null, null],
+  "mute-workspace": ["Mute or Unmute Workspace", null, null],
   "quit-stop": ["Quit and Stop Everything", null, null],
 };
 
 const MODS = { cmd: "Cmd", command: "Cmd", ctrl: "Ctrl", control: "Ctrl", alt: "Alt", option: "Alt", shift: "Shift", super: "Super", meta: "Super" };
 const NAMED = ["Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End", "Insert", "Delete", "Backspace", "Enter", "Tab", "Space", "Escape", "Plus"];
+
+/** Whether Option is Alt for programs (or types characters), given the option-key setting and
+ * the side it was pressed on: 1 left, 2 right. */
+function optionIsAlt(setting, side) {
+  if (setting === "left-alt") return side !== 2;
+  if (setting === "right-alt") return side === 2;
+  return setting !== "text";
+}
 
 /** A shortcut in its usual spelling, or {error}. It needs a modifier, or to be an F key. */
 function readShortcut(text) {
@@ -149,4 +161,4 @@ function pressed(e, shortcut) {
 /** Only while a browser pane has the focus: a terminal needs those keys itself. */
 const IN_BROWSER = Object.keys(COMMANDS).filter((c) => c.startsWith("browser-"));
 
-module.exports = { COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };
+module.exports = { optionIsAlt, COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };

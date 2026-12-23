@@ -7,7 +7,7 @@ import { ReviewPane } from "./review.js";
 import { FilesPane } from "./files.js";
 import { ask } from "./dialog.js";
 import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
-import { folderColour } from "../shared/colours.js";
+import { folderColour, readColour } from "../shared/colours.js";
 
 const AGENTS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
 
@@ -25,6 +25,7 @@ export class Workspace {
     this.color = null; // its own, over its folder's and its group's
     this.about = ""; // a line of the user's about it
     this.pinned = false; // kept at the top of its group
+    this.muted = false; // no notifications from it
     this.panes = [];
     this.note = "";
     this.ports = [];
@@ -39,7 +40,7 @@ export class Workspace {
     this.tabs = [];
     this.tab = null; // the one that shows: {root, el, focused, name}
     if (layout?.tabs?.length) {
-      for (const t of layout.tabs) this._addTab(t.layout, null, t.name);
+      for (const t of layout.tabs) this._addTab(t.layout, null, t.name, readColour(t.color));
       this.tab = this.tabs[layout.tab] || this.tabs[0];
     } else this._addTab(layout || (url ? { browser: url } : { cwd: cwd || (ssh ? "~" : app.env.home) }), run);
     this.showTab(this.tab, false);
@@ -72,8 +73,8 @@ export class Workspace {
     return this.tabs.find((t) => panesIn(t.root).includes(p));
   }
 
-  _addTab(layout, run, name = null) {
-    const t = { root: this._build(layout, run), el: el("div.tab-body"), focused: null, name };
+  _addTab(layout, run, name = null, color = null) {
+    const t = { root: this._build(layout, run), el: el("div.tab-body"), focused: null, name, color };
     t.el.append(nodeEl(t.root));
     t.focused = panesIn(t.root)[0];
     this.tabs.push(t);
@@ -121,7 +122,7 @@ export class Workspace {
   /** The row of tabs, there once there are two. */
   drawTabs() {
     const many = this.tabs.length > 1;
-    const key = many ? JSON.stringify(this.tabs.map((t) => [this.tabTitle(t), t === this.tab, panesIn(t.root).some((p) => p.unreadAt || p.asking)])) : "";
+    const key = many ? JSON.stringify(this.tabs.map((t) => [this.tabTitle(t), t.color, t === this.tab, panesIn(t.root).some((p) => p.unreadAt || p.asking)])) : "";
     if (key === this._tabKey) return;
     this._tabKey = key;
     this.$tabs.classList.toggle("on", many);
@@ -129,13 +130,51 @@ export class Workspace {
       const title = this.tabTitle(t);
       return el(`div.tab${t === this.tab ? ".on" : ""}`, {
         role: "tab", title, "aria-selected": String(t === this.tab),
+        style: resolveColor(t.color) ? { boxShadow: `inset 0 2px ${resolveColor(t.color)}` } : {},
         on: {
           pointerdown: (e) => e.button === 0 && !e.target.closest("button") && this.showTab(t),
           auxclick: (e) => e.button === 1 && this.closeTab(t),
+          dblclick: (e) => !e.target.closest("button") && this.renameTab(t),
+          contextmenu: (e) => { e.preventDefault(); this.tabMenu(t); },
         },
       }, panesIn(t.root).some((p) => p.unreadAt || p.asking) ? el("span.ws-dot", { text: "●" }) : null, el("span.tab-name", { text: title }),
       el("button.tab-x", { text: "✕", "aria-label": `Close ${title}`, on: { click: () => this.closeTab(t) } }));
     }) : []), ...(many ? [el("button.tool.tab-new", { text: "+", title: "New tab", on: { click: () => this.newTab() } })] : []));
+  }
+
+  async renameTab(t = this.tab) {
+    const name = await ask({ title: "Rename tab", input: true, empty: true, value: t.name || this.tabTitle(t), placeholder: "Automatic", ok: "Rename" });
+    if (name == null) return;
+    t.name = name.trim() || null;
+    this.drawTabs();
+    this.app.saveSoon();
+  }
+
+  async tabMenu(t) {
+    const others = this.tabs.filter((x) => x !== t);
+    const id = await window.maeve.popupMenu([
+      { id: "rename", label: "Rename…" },
+      { label: "Colour", submenu: [{ id: "color:", label: `${t.color ? "" : "✓ "}None` }, ...Object.keys(GROUP_COLORS).map((c) => ({ id: `color:${c}`, label: (c === t.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) }))] },
+      null,
+      { id: "close", label: "Close Tab" },
+      { id: "others", label: "Close Other Tabs", enabled: others.length > 0 },
+    ]);
+    if (id === "rename") this.renameTab(t);
+    else if (id === "close") this.closeTab(t);
+    else if (id === "others") others.forEach((x) => this.closeTab(x));
+    else if (id?.startsWith("color:")) {
+      t.color = id.slice(6) || null;
+      this.drawTabs();
+      this.app.saveSoon();
+    }
+  }
+
+  /** The pane after the focused one in its tab, or before it, round and round. */
+  stepPane(d) {
+    const all = panesIn(this.root);
+    const next = all[(all.indexOf(this.focused) + d + all.length) % all.length];
+    if (this.zoomed && next !== this.zoomed) this.zoom(next);
+    next?.focus();
   }
 
   closeTab(t) {
@@ -195,7 +234,7 @@ export class Workspace {
       const leaf = { cwd: n.pane.cwd(), id: n.pane.id };
       if (n.pane.name) leaf.name = n.pane.name;
       if (commands) {
-        const run = n.pane.vendors[0] ? AGENTS[n.pane.vendors[0]] : n.pane.fg && !n.pane.fg.endsWith("…") ? n.pane.fg : null;
+        const run = AGENTS[n.pane.vendors[0]] || (n.pane.fg && !n.pane.fg.endsWith("…") ? n.pane.fg : null);
         if (run) leaf.run = run;
       }
       if (n.pane.resume) leaf.resume = n.pane.resume;
@@ -206,7 +245,7 @@ export class Workspace {
       return leaf;
     };
     if (this.tabs.length === 1) return ser(this.root);
-    return { tabs: this.tabs.map((t) => ({ layout: ser(t.root), ...(t.name ? { name: t.name } : {}) })), tab: this.tabs.indexOf(this.tab) };
+    return { tabs: this.tabs.map((t) => ({ layout: ser(t.root), ...(t.name ? { name: t.name } : {}), ...(t.color ? { color: t.color } : {}) })), tab: this.tabs.indexOf(this.tab) };
   }
 
   /** Parent split of the node holding pane p, and which side it is on. */

@@ -9,7 +9,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { el, newId } from "./util.js";
 import { panesIn } from "./workspace.js";
 import { acceptDrops, pasteImage } from "./drop.js";
-import { pressed } from "../shared/keys.js";
+import { pressed, optionIsAlt } from "../shared/keys.js";
 import { agentActivity } from "../shared/activity.js";
 import { readQuestion } from "../shared/question.js";
 
@@ -141,6 +141,10 @@ export class Pane {
     });
     this.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      if (mac) {
+        if (e.key === "Alt") this.optionSide = e.location;
+        this.term.options.macOptionIsMeta = optionIsAlt(app.settings["option-key"], this.optionSide);
+      }
       // the app's shortcuts: Cmd on macOS, Ctrl+Shift on Linux
       if (this.fullScreen && app.passKeys.some((k) => pressed(e, k))) return true;
       if (mac ? e.metaKey : e.ctrlKey && e.shiftKey) return false;
@@ -295,8 +299,8 @@ export class Pane {
           const x = m.index + wide + 1;
           links.push({
             text: m[0], range: { start: { x, y }, end: { x: x + m[0].length - 1, y } },
-            activate: (e) => (this.app.env.platform === "darwin" ? e.metaKey : e.ctrlKey) && this.app.openFile(r.ok, +m[2] || 0, this.ws),
-            hover: () => (this.host.title = `${this.app.env.platform === "darwin" ? "Cmd" : "Ctrl"}+click to open the file here`), leave: () => (this.host.title = ""),
+            activate: (e) => (this.app.env.platform === "darwin" ? e.metaKey : e.ctrlKey) && this.app.openPath(r.ok, +m[2] || 0, this.ws),
+            hover: () => (this.host.title = `${this.app.env.platform === "darwin" ? "Cmd" : "Ctrl"}+click to open the file`), leave: () => (this.host.title = ""),
           });
         }
         done(links.length ? links : undefined);

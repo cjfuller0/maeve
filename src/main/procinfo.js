@@ -81,8 +81,19 @@ const VENDORS = [
   { id: "cursor", label: "Cursor", match: (n) => /^cursor-agent/.test(n) },
   { id: "gemini", label: "Gemini", match: (n) => /^gemini(\.js)?$/.test(n) },
   { id: "copilot", label: "Copilot", match: (n) => n === "copilot" },
-  { id: "other", label: "Other", match: (n) => /^(aider|opencode|amp|qwen|goose)$/.test(n) },
+  { id: "other", label: "Other", match: (n) => Object.hasOwn(OTHERS, n.replace(/\.js$/, "")) },
 ];
+// The ones without a colour of their own in the chart, by the name to show.
+const OTHERS = {
+  aider: "Aider", opencode: "OpenCode", amp: "Amp", qwen: "Qwen Code", goose: "Goose", "kiro-cli": "Kiro", droid: "Droid", pi: "Pi",
+  crush: "Crush", auggie: "Auggie", kimi: "Kimi", grok: "Grok", cline: "Cline", devin: "Devin", agy: "Antigravity",
+};
+
+/** What to call an agent that counts as "other", or null. */
+const otherName = (args) => {
+  const n = (programOf(args)[0] || "").replace(/\.js$/, "");
+  return Object.hasOwn(OTHERS, n) ? OTHERS[n] : null;
+};
 
 function vendorOf(args) {
   const [name, sub] = programOf(args);
@@ -171,8 +182,8 @@ async function listeningPorts(pids) {
   return new Map([...out].map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
 }
 
-/** The Codex conversation that one of these processes has open, by its log's name. Only
- * where /proc shows open files. */
+/** {id, file}: the Codex conversation that one of these processes has open, by its log's
+ * name. Only where /proc shows open files. */
 function codexSession(pids, table) {
   for (const pid of pids) {
     if (vendorOf(table.procs.get(pid)?.args || "") !== "codex") continue;
@@ -184,8 +195,9 @@ function codexSession(pids, table) {
     }
     for (const fd of fds) {
       try {
-        const m = fs.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/\/rollout-[^/]*?-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/);
-        if (m) return m[1];
+        const file = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+        const m = file.match(/\/rollout-[^/]*?-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/);
+        if (m) return { id: m[1], file };
       } catch {
         /* closed since */
       }
@@ -215,6 +227,6 @@ function serverName(args) {
 }
 
 module.exports = {
-  servers, codexSession,
+  servers, codexSession, otherName,
   parsePs, psTable, descendants, programOf, commandLabel, foreground, vendorOf, VENDORS, cwds, listeningPorts, IS_MAC,
 };

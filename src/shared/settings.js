@@ -32,11 +32,15 @@ const SETTINGS = [
   { key: "copy-on-select", type: "bool", default: false, label: "Copy on select", help: "Selecting text copies it" },
   { key: "new-workspace-directory", type: "choice", options: ["current", "home"], default: "current", label: "New workspaces open in", help: "The current pane's directory, or your home directory" },
 
+  { key: "new-workspace-folder", type: "text", default: null, label: "Or always in this folder", help: "For new workspaces, e.g. ~/code. A child still starts where its parent is" },
   { key: "keep-last-screen", type: "bool", default: false, label: "Keep a program's last screen", help: "When a full-screen program closes, leave what it showed in the scrollback" },
   { key: "link-click", type: "choice", options: ["click", "modifier"], default: "click", label: "Open links with", help: "A click, or a click while holding Ctrl (Cmd on a Mac)" },
   { key: "open-links-in", type: "choice", options: ["browser", "maeve"], default: "browser", label: "Open links in", help: "Your own browser, or a page beside the terminal. Shift+click opens the other one" },
 
+  { key: "open-files-in", type: "text", default: null, label: "Open files in", help: "For paths clicked in a terminal: auto is the files pane, or an editor, e.g. code, nvim, or zed {file}:{line}" },
+
   { section: "Keyboard" },
+  { key: "option-key", type: "choice", options: ["alt", "left-alt", "right-alt", "text"], default: "alt", label: "Option key (Mac)", help: "alt: for programs, as Alt. text: for characters such as @ and ~. left-alt, right-alt: only that one is Alt" },
   { key: "shortcuts", type: "text", default: null, valid: readShortcuts, label: "Shortcuts", help: "Your own, e.g. split-right: Ctrl+Alt+S, find: none. The names: maeve config keys" },
   { key: "global-shortcut", type: "text", default: null, valid: readShortcut, label: "Show or hide Maeve", help: "Works from any app, e.g. F12. On Wayland, set your desktop to run: maeve toggle" },
 
@@ -62,7 +66,9 @@ const SETTINGS = [
 
   { section: "Notifications" },
   { key: "desktop-notifications", type: "bool", default: true, label: "Desktop notifications", help: "When an agent needs you and Maeve isn't focused" },
+  { key: "notify-when-finished", type: "bool", default: true, label: "When an agent finishes", help: "Off: only when one needs you" },
   { key: "notification-sound", type: "bool", default: true, label: "Sound", help: "Play the system's sound with them" },
+  { key: "sound-file", type: "text", default: null, label: "Your own sound", help: "Instead of the system's, e.g. ~/ping.ogg", when: { "notification-sound": true } },
   { key: "notify-on-bell", type: "bool", default: true, label: "Terminal bell", help: "Treat the bell as a notification" },
 
   { section: "System monitor" },

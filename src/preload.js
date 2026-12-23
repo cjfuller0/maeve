@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld("maeve", {
   onSystem: on("system"),
   onHostSystem: on("system:host"),
   onCommand: on("command"),
+  onSound: on("sound"),
+  openEditor: (cmd) => ipcRenderer.invoke("editor:open", cmd),
   onFocusPane: on("focus-pane"),
   onWindowFocus: on("win:focus"),
   onSaveRequest: on("app:save-request"),

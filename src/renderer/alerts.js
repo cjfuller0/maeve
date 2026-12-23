@@ -2,7 +2,7 @@
 // question and its choices, then what else happened. Answering here presses the keys in
 // the agent's terminal, without going there.
 import { el, ago } from "./util.js";
-import { vendorIcon, VENDORS } from "./vendors.js";
+import { vendorIcon } from "./vendors.js";
 import { sameQuestion } from "../shared/question.js";
 import { paneState } from "./control.js";
 
@@ -70,7 +70,7 @@ export class AlertsPanel {
 
   /** Panes whose agent asks something, longest waiting first. */
   asking() {
-    return [...this.app.panesById.values()].filter((p) => p.asking).sort((a, b) => a.asking.t - b.asking.t);
+    return [...this.app.panesById.values()].filter((p) => p.asking && !p.ws.muted).sort((a, b) => a.asking.t - b.asking.t);
   }
 
   /** Redraw if there is something new, but never under someone typing. */
@@ -106,7 +106,7 @@ export class AlertsPanel {
 
   where(pane, extra) {
     const v = pane.vendors[0];
-    return el("div.note-meta", v ? vendorIcon(v, 11) : null, el("span", { text: `${pane.ws.displayName()}${v ? ` · ${VENDORS[v].label}` : ""}${extra}` }));
+    return el("div.note-meta", v ? vendorIcon(v, 11) : null, el("span", { text: `${pane.ws.displayName()}${v ? ` · ${this.app.agentName(pane)}` : ""}${extra}` }));
   }
 
   askCard(pane) {

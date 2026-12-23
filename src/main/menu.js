@@ -2,14 +2,18 @@
 // Terminal and iTerm. On Linux the menu bar stays hidden (Alt shows it) and shortcuts
 // are Maeve's Ctrl+Shift ones, which leave every Ctrl key to the terminal.
 const { app, Menu } = require("electron");
-const { shortcuts } = require("../shared/keys");
+const { COMMANDS, IN_BROWSER, shortcuts } = require("../shared/keys");
 
 const IS_MAC = process.platform === "darwin";
 
 function buildMenu(run, own) {
   const keys = shortcuts(IS_MAC, own);
   const key = (cmd) => keys[cmd] || undefined;
-  const item = (label, cmd, arg) => ({ label, accelerator: key(cmd), click: () => run(cmd, arg) });
+  const used = new Set(IN_BROWSER);
+  const item = (label, cmd, arg) => {
+    used.add(cmd);
+    return { label, accelerator: key(cmd), click: () => run(cmd, arg) };
+  };
   const workspaces = [];
   for (let i = 1; i <= 9; i++) {
     workspaces.push({
@@ -106,6 +110,8 @@ function buildMenu(run, own) {
         item("Focus Pane Right", "focus-right"),
         item("Focus Pane Up", "focus-up"),
         item("Focus Pane Down", "focus-down"),
+        item("Focus Next Pane", "next-pane"),
+        item("Focus Previous Pane", "prev-pane"),
         item("Go to Pane by Number", "pane-numbers"),
         { type: "separator" },
         item("Zoom Pane", "zoom-pane"),
@@ -122,6 +128,8 @@ function buildMenu(run, own) {
       ],
     },
   ];
+  // the rest: a shortcut only works for what is in the menu
+  template[template.length - 1].submenu.push({ type: "separator" }, { label: "More", submenu: Object.keys(COMMANDS).filter((c) => !used.has(c)).map((c) => item(COMMANDS[c][0], c)) });
   return Menu.buildFromTemplate(template);
 }
 

@@ -30,7 +30,7 @@ const USAGE = `usage:
   maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
-  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin]
+  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin] [--mute|--unmute]
   maeve open FILE[:LINE]                in the files pane, beside this terminal
   maeve layout save NAME | open NAME [--cwd DIR] | list
   maeve resume set COMMAND... | clear   what this terminal runs when it is back after a reboot
@@ -343,7 +343,7 @@ function claudeMessages(ev, surface) {
   const status = (value, color, icon) => ({
     cmd: "set-status", surface, key: "claude", value, color, icon, priority: 100, owner: "claude",
   });
-  const note = (body) => ({ cmd: "notify", surface, title: "Claude Code", body });
+  const note = (body, finished) => ({ cmd: "notify", surface, title: "Claude Code", body, ...(finished ? { finished } : {}) });
   switch (name) {
     case "UserPromptSubmit":
     case "PreToolUse":
@@ -352,7 +352,7 @@ function claudeMessages(ev, surface) {
     case "SessionStart":
       return [status("Ready", "blue"), ...sess];
     case "Stop":
-      return [status("Ready", "blue"), note(firstWords(ev.last_assistant_message) || "Finished, ready for more"), ...sess];
+      return [status("Ready", "blue"), note(firstWords(ev.last_assistant_message) || "Finished, ready for more", true), ...sess];
     case "Notification": {
       const msg = ev.message || "Needs your attention";
       if (ev.notification_type === "idle_prompt" || /waiting for your input/i.test(msg)) {
@@ -572,10 +572,10 @@ async function main(argv) {
     case "workspace": {
       // maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--pin | --unpin] [--group G]
       const own = rest[0] && !rest[0].startsWith("--") ? rest.shift() : surface;
-      const { opts, run } = beforeCommand(rest, ["name", "color", "colour", "about", "group"], ["pin", "unpin"]);
-      if (run || !Object.keys(opts).length) throw new Error("usage: maeve workspace [PANE] [--name NAME] [--color COLOUR|auto] [--about TEXT] [--group GROUP] [--pin | --unpin]");
+      const { opts, run } = beforeCommand(rest, ["name", "color", "colour", "about", "group"], ["pin", "unpin", "mute", "unmute"]);
+      if (run || !Object.keys(opts).length) throw new Error("usage: maeve workspace [PANE] [--name NAME] [--color COLOUR|auto] [--about TEXT] [--group GROUP] [--pin | --unpin] [--mute | --unmute]");
       if (!own) needSurface();
-      await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, pinned: opts.pin ? true : opts.unpin ? false : undefined });
+      await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, pinned: opts.pin ? true : opts.unpin ? false : undefined, muted: opts.mute ? true : opts.unmute ? false : undefined });
       return;
     }
     case "open": {

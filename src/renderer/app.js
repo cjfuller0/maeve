@@ -23,6 +23,7 @@ import { copyMode } from "./copymode.js";
 import { AlertsPanel } from "./alerts.js";
 import { SettingsPanel } from "./settings-panel.js";
 import { same } from "../shared/settings.js";
+import { editorCommand } from "../shared/editor.js";
 
 const api = window.maeve;
 const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
@@ -42,7 +43,7 @@ const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed
 function savedWs(ws) {
   const d = {
     name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
-    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}),
+    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}),
   };
   if (ws.children.length) d.children = ws.children.map(savedWs);
   if (ws.collapsed) d.collapsed = true;
@@ -211,6 +212,7 @@ class App {
     api.onHostSystem((host, data) => this.system.update(data, host));
     api.onUsage((data) => this.usage.update(data));
     api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
+    api.onSound((url) => new Audio(url).play().catch((e) => console.error("maeve: sound-file:", e.message)));
     api.onCommand((cmd, arg) => this.command(cmd, arg));
     api.onFocusPane((id) => {
       const p = this.panesById.get(id);
@@ -315,6 +317,7 @@ class App {
           ws.color = readColour(wd.color);
           ws.about = String(wd.about || "");
           ws.pinned = !!wd.pinned;
+          ws.muted = !!wd.muted;
         } catch (e) {
           console.error("maeve: could not restore a workspace", e);
         }
@@ -422,8 +425,9 @@ class App {
     }
     if (cwd == null && !ssh) {
       // a child always starts where its parent is
+      const always = !parent && this.settings["new-workspace-folder"]?.replace(/^~(?=\/|$)/, this.env.home);
       const from = parent || (this.settings["new-workspace-directory"] === "current" ? this.cur : null);
-      cwd = (!from?.ssh && from?.focused?.cwd()) || this.env.home;
+      cwd = always || (!from?.ssh && from?.focused?.cwd()) || this.env.home;
     }
     const ws = new Workspace(this, { cwd, name, run, ssh, url });
     const cur = this.cur;
@@ -607,6 +611,7 @@ class App {
       { label: "Colour", submenu: [{ id: "color:", label: `${ws.color ? "" : "✓ "}Automatic` }, ...COLOURS.map((c) => ({ id: `color:${c}`, label: (c === ws.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) }))] },
       { id: "about", label: ws.about ? "Change Description…" : "Add Description…" },
       { id: "pin", label: ws.pinned ? "Unpin" : "Pin to the Top" },
+      { id: "mute", label: ws.muted ? "Unmute Notifications" : "Mute Notifications" },
       null,
       { id: "up", label: "Move Up" },
       { id: "down", label: "Move Down" },
@@ -645,6 +650,7 @@ class App {
       const text = await ask({ title: "Description", text: `For ${ws.displayName()}, shown in the sidebar`, value: ws.about, input: true, empty: true, ok: "Save" });
       if (text != null) this.style(ws, { about: text });
     } else if (id === "pin") this.style(ws, { pinned: !ws.pinned });
+    else if (id === "mute") this.style(ws, { muted: !ws.muted });
     else if (id === "indent") this.indent(ws);
     else if (id === "outdent") this.outdent(ws);
     else if (id === "toggle") this.toggleSubtree(ws);
@@ -660,8 +666,12 @@ class App {
     else if (id === "close") ws.close();
   }
 
-  /** Change a workspace's colour, description or pin. */
-  style(ws, { color, about, pinned }) {
+  /** Change a workspace's colour, description, pin, or whether it is muted. */
+  style(ws, { color, about, pinned, muted }) {
+    if (muted !== undefined) {
+      ws.muted = muted;
+      if (muted) ws.panes.forEach((p) => this.markRead(p));
+    }
     if (color !== undefined) ws.color = readColour(color);
     if (about !== undefined) ws.about = about.trim();
     if (pinned !== undefined && pinned !== ws.pinned) {
@@ -730,9 +740,11 @@ class App {
     api.event({ event, workspace: p?.ws?.displayName(), pane: p?.id, ...more });
   }
 
-  /** missed: when it happened, if that was while Maeve was closed. */
-  notify(pane, title, body, missed = 0) {
+  /** missed: when it happened, if that was while Maeve was closed. finished: an agent is
+   * done, and doesn't need anything. */
+  notify(pane, title, body, missed = 0, finished = false) {
     const ws = pane.ws;
+    if (ws.muted || (finished && !this.settings["notify-when-finished"])) return this.refresh();
     ws.note = body;
     this.tell("notification", pane, { title, body });
     const seeing = !missed && this.winFocused && this.cur === ws && pane.hasFocus();
@@ -806,7 +818,7 @@ class App {
     const p = this.paneOf(msg);
     switch (msg.cmd) {
       case "notify":
-        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""), msg.missed);
+        if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""), msg.missed, !!msg.finished);
         break;
       case "claude-session":
         if (p) this.claudeSession(p, msg);
@@ -871,6 +883,7 @@ class App {
       p.fg = x.fg;
       p.procs = x.procs || [];
       p.vendors = x.vendors || [];
+      p.other = x.other || null; // the name of an agent without a logo here
       if (x.cwd) p.curCwd = x.cwd;
       if (x.ports) p.ports = x.ports;
       if (x.codex !== undefined) p.codex = x.codex;
@@ -880,15 +893,17 @@ class App {
       if (p.vendors.length) this.checkQuestion(p);
       else p.asking = null;
       // an agent whose hooks we don't get: when its spinner has been gone for a while, it's done
-      if (p.activityWord) {
+      if (x.turn) this.codexTurn(p, x.turn);
+      else if (p.activityWord) {
         p.workingSince ||= Date.now();
         p.workedAt = Date.now();
       } else if (p.workedAt && Date.now() - p.workedAt > 5000) {
         const quiet = !p.status.claude && !p.asking && p.vendors.length && p.workedAt - p.workingSince > 3000
           && !this.notes.some((n) => n.pane === p && n.t > p.workedAt - 3000);
         p.workedAt = p.workingSince = 0;
-        if (quiet) this.notify(p, VENDORS[p.vendors[0]]?.label || "", "Finished, ready for more");
+        if (quiet) this.finished(p, "Finished, ready for more");
       }
+      this.seenStatus(p, x.turn);
       // an agent that died without telling us leaves no stale pill
       for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
     }
@@ -900,6 +915,38 @@ class App {
       ws.ci = g?.ci || null;
     }
     this.refresh();
+  }
+
+  /** What to call a pane's agent. */
+  agentName(p) {
+    const v = p.vendors[0];
+    return (v === "other" && p.other) || VENDORS[v]?.label || v || "";
+  }
+
+  /** Codex began or ended a turn, says its log. */
+  codexTurn(p, turn) {
+    const before = p.turnAt;
+    p.turnAt = turn.working ? 0 : turn.t;
+    p.workedAt = p.workingSince = 0;
+    // only one that ended while we looked, and that Codex's own notification didn't tell
+    if (before === 0 && p.turnAt && !turn.stopped && !this.notes.some((n) => n.pane === p && n.t > Date.now() - 4000)) this.finished(p, turn.text || "Finished, ready for more");
+  }
+
+  finished(p, text) {
+    this.notify(p, this.agentName(p), text, 0, true);
+  }
+
+  /** The status of an agent without hooks: from its log if it has one, else its screen. */
+  seenStatus(p, turn) {
+    for (const [k, st] of Object.entries(p.status)) if (st.seen && !p.vendors.includes(k)) delete p.status[k];
+    const v = p.vendors[0];
+    if (!v || v === "claude" || (p.status[v] && !p.status[v].seen)) return; // said by someone who knows
+    const working = turn ? turn.working : !!p.activityWord;
+    if (working) p.hasWorked = v;
+    const [value, color, icon] = p.asking ? ["Needs input", "orange", "!"] : working ? ["Running", "green", "spinner"] : turn || p.hasWorked === v ? ["Ready", "blue"] : [];
+    const was = p.status[v]?.value;
+    if (value) p.status[v] = { value, color, icon, priority: 100, seen: true };
+    if (value && value !== was) this.tell("status", p, { key: v, value });
   }
 
   /** What the agent asks, from its screen. Hooks tell late, or (Codex) not at all, and
@@ -914,7 +961,7 @@ class App {
       // give the agent's own hook a moment to say it first
       if (!p.asking.told && Date.now() - p.asking.t > 1500) {
         p.asking.told = true;
-        if (!st) this.notify(p, VENDORS[p.vendors[0]]?.label || "", question.text.split("\n").filter((l) => l.trim()).pop() || "Needs an answer");
+        if (!st) this.notify(p, this.agentName(p), question.text.split("\n").filter((l) => l.trim()).pop() || "Needs an answer");
       }
       return;
     }
@@ -1022,6 +1069,10 @@ class App {
       "focus-right": () => ws?.focusDirection(1, 0),
       "focus-up": () => ws?.focusDirection(0, -1),
       "focus-down": () => ws?.focusDirection(0, 1),
+      "next-pane": () => ws?.stepPane(1),
+      "prev-pane": () => ws?.stepPane(-1),
+      "rename-tab": () => ws?.renameTab(),
+      "mute-workspace": () => ws && this.style(ws, { muted: !ws.muted }),
       "select-workspace": () => {
         const order = this.allWs();
         // like cmux: 9 is always the last workspace
@@ -1265,6 +1316,17 @@ class App {
     else p = ws.split("h", { files: { dir: root } });
     if (find) requestAnimationFrame(() => p.$find.focus());
     return p;
+  }
+
+  /** A path clicked in a terminal: in the user's editor if there is one, else here. */
+  async openPath(file, line, ws) {
+    const own = this.settings["open-files-in"];
+    if (!own) return this.openFile(file, line, ws);
+    const { command, terminal } = editorCommand(own, file, line);
+    if (terminal) return ws.newTab({ cwd: ws.focused.cwd(), run: command });
+    if (ws.ssh) return this.openFile(file, line, ws); // out of reach for a program here
+    const r = await api.openEditor(command);
+    if (r.error) this.notify(ws.focused, "", `Couldn't open ${basename(file)}: ${r.error}`);
   }
 
   openFile(file, line = 0, ws = this.cur) {
@@ -1634,7 +1696,7 @@ class App {
       if (pillFor.has(v)) continue;
       // agents without hooks (Codex, Gemini, ...): their spinner word shows they're working
       const word = ws.panes.find((p) => p.vendors.includes(v) && p.activityWord)?.activityWord;
-      const label = VENDORS[v]?.label || v;
+      const label = (v === "other" && ws.panes.find((p) => p.other)?.other) || VENDORS[v]?.label || v;
       pills.unshift(word
         ? el("span.pill", { title: `${label}: ${word}`, style: { color: "#98c379", background: "#98c37929" } },
           vendorIcon(v, 11), el("span.spinner"), el("span", { text: word }))
@@ -1709,6 +1771,7 @@ class App {
         text: `⇅ ${ws.ssh.replace(/^.*@/, "")}${link === "connected" ? "" : link === "connecting" ? "…" : " off"}`,
         title: `Runs on ${ws.ssh}, and goes on there without this computer.${link === "connected" ? "" : link === "connecting" ? " Connecting." : " Not connected now."}`,
       }) : null,
+      ws.muted ? el("span.ws-pin", { text: "muted", title: "No notifications from here" }) : null,
       ws.pinned ? el("span.ws-pin", { text: "⌃", title: "Pinned" }) : null,
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
     ws.about ? el("div.ws-about", { text: ws.about, title: ws.about }) : null,

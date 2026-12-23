@@ -28,7 +28,7 @@ export function keyBytes(name) {
 /** working, needs-input or idle. */
 export function paneState(p, now = Date.now()) {
   if (p.kind) return p.loading && p.kind === "browser" ? "working" : "idle";
-  const agent = Object.values(p.status).find((st) => st.owner);
+  const agent = Object.values(p.status).find((st) => st.owner || st.seen);
   if (p.asking || agent?.color === "orange") return "needs-input";
   const busy = agent ? agent.icon === "spinner" : p.vendors.length ? !!p.activityWord : !!p.fg;
   if (busy) return "working";
@@ -184,7 +184,7 @@ const COMMANDS = {
     const { ws } = findPane(app, m.pane);
     if (m.color && m.color !== "auto" && !readColour(m.color)) throw new Error(`"${m.color}" is not a colour (${NAMES.join(", ")}, or like #ff8800)`);
     if (m.name !== undefined) ws.name = m.name || null;
-    app.style(ws, { color: m.color, about: m.about, pinned: m.pinned });
+    app.style(ws, { color: m.color, about: m.about, pinned: m.pinned, muted: m.muted });
     if (m.group) app.placeWs(ws, { group: app.findGroup(m.group) });
     return {};
   },

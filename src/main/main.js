@@ -2,7 +2,7 @@
 // CLI and agent hooks talk to, process probes, usage collection and saving the session.
 // The renderer owns the layout and sidebar state.
 "use strict";
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, globalShortcut, nativeTheme, shell: eshell, screen } = require("electron");
 const fs = require("fs");
 const net = require("net");
@@ -15,9 +15,10 @@ const procinfo = require("./procinfo");
 const shellInt = require("./shell");
 const session = require("./session");
 const { gitInfo, githubRepo, PRCache, prLabel } = require("./git");
-const { claudeMessages } = require("../cli/maeve");
+const { claudeMessages, firstWords } = require("../cli/maeve");
 const { CICache } = require("./ci");
 const { Usage } = require("./usage");
+const { CodexTurns } = require("./codex-log");
 const { Ptys } = require("./ptys");
 const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
@@ -477,12 +478,15 @@ let ticks = 0;
 let lastOutput = 0;
 const proxied = new Set(); // ssh hosts with browser panes
 let remoteVendors = new Map(); // pane id -> vendors
+const codexTurns = new CodexTurns();
+let codexLogs = new Map(); // pane id -> its Codex conversation's log
 
 /** What a terminal runs, from a process table. */
 function describe(pid, table) {
   const desc = procinfo.descendants(pid, table);
   const names = new Set();
   const paneVendors = new Set();
+  let other = null;
   for (const d of desc) {
     const p = table.procs.get(d);
     if (!p) continue;
@@ -490,8 +494,9 @@ function describe(pid, table) {
     if (name) names.add(name);
     const v = procinfo.vendorOf(p.args);
     if (v) paneVendors.add(v);
+    if (v === "other") other ||= procinfo.otherName(p.args);
   }
-  return { desc, info: { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors] } };
+  return { desc, info: { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors], ...(other ? { other } : {}) } };
 }
 
 /** What a program on a server says about its own terminal: Claude's hooks, and the few
@@ -559,7 +564,10 @@ async function tick() {
     const inherited = new Set(own.flatMap((pid) => ports.get(pid) || []));
     gitByPane = {};
     for (const [id] of shells) {
-      panes[id].codex = panes[id].vendors.includes("codex") ? procinfo.codexSession(mine[id], table) : null;
+      const log = panes[id].vendors.includes("codex") ? procinfo.codexSession(mine[id], table) : null;
+      panes[id].codex = log?.id || null;
+      if (log) codexLogs.set(id, log.file);
+      else codexLogs.delete(id);
       panes[id].ports = procinfo.servers(mine[id], table, (d) => ports.get(d), inherited);
       if (panes[id].cwd) {
         const gi = gitInfo(panes[id].cwd);
@@ -570,6 +578,12 @@ async function tick() {
       }
     }
     panes.__git = gitByPane;
+  }
+  codexLogs = new Map([...codexLogs].filter(([id]) => panes[id]));
+  codexTurns.keepOnly(new Set(codexLogs.values()));
+  for (const [id, file] of codexLogs) {
+    const turn = codexTurns.look(file);
+    if (turn) panes[id].turn = { ...turn, text: firstWords(turn.text) };
   }
   const changed = [...vendors].sort().join() !== [...runningVendors].sort().join();
   runningVendors = vendors;
@@ -721,6 +735,25 @@ function saveDrop(name, bytes) {
   return file;
 }
 
+/** The sound-file setting's sound as a data: URL, or null. */
+let soundRead = null; // {file, stamp, url}
+function ownSound() {
+  const file = settings.values["sound-file"]?.replace(/^~(?=\/)/, HOME);
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    if (soundRead?.file === file && soundRead.stamp === st.mtimeMs) return soundRead.url;
+    if (st.size > 5 << 20) throw new Error("over 5 MB");
+    const type = { ".mp3": "mpeg", ".oga": "ogg", ".ogg": "ogg", ".wav": "wav", ".m4a": "mp4", ".flac": "flac", ".opus": "ogg" }[path.extname(file).toLowerCase()];
+    if (!type) throw new Error("not a sound file (.wav, .ogg, .mp3, .flac, .m4a)");
+    soundRead = { file, stamp: st.mtimeMs, url: `data:audio/${type};base64,${fs.readFileSync(file).toString("base64")}` };
+    return soundRead.url;
+  } catch (e) {
+    console.error(`maeve: sound-file: ${e.message}`);
+    return null;
+  }
+}
+
 function wireIpc() {
   let started = false;
   ipcMain.handle("session:load", (e) => {
@@ -849,7 +882,9 @@ function wireIpc() {
   });
   ipcMain.on("notify", (e, { title, body, paneId }) => {
     if (!settings.values["desktop-notifications"] || !Notification.isSupported()) return;
-    const n = new Notification({ title, body, silent: !settings.values["notification-sound"] });
+    const sound = settings.values["notification-sound"] && ownSound();
+    const n = new Notification({ title, body, silent: !settings.values["notification-sound"] || !!sound });
+    if (sound) e.sender.send("sound", sound);
     n.on("click", () => {
       // the pane may have moved to another window since
       const w = (wins.get(homes.get(paneId)) || wins.get(e.sender.id))?.w || win;
@@ -858,6 +893,16 @@ function wireIpc() {
     });
     n.show();
   });
+  // the user's editor, from their own settings: it lives on without Maeve
+  ipcMain.handle("editor:open", (_e, cmd) => new Promise((resolve) => {
+    const p = spawn(resolveShell(), ["-lc", cmd], { cwd: HOME, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    let said = "";
+    p.stderr.on("data", (d) => (said = (said + d).slice(-500)));
+    p.on("error", (e) => resolve({ error: e.message }));
+    p.on("exit", (code) => resolve(code ? { error: said.trim().split("\n").pop() || `it exited with ${code}` } : { ok: true }));
+    setTimeout(() => resolve({ ok: true }), 3000); // one that stays open is fine
+    p.unref();
+  }));
   ipcMain.on("badge", (e, own) => {
     const entry = wins.get(e.sender.id);
     if (entry) entry.unread = own;
