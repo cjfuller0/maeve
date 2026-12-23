@@ -765,20 +765,6 @@ body[data-fx="prism"] .ws-row.selected { background: linear-gradient(90deg, rgba
 @media (prefers-reduced-motion: reduce) {
   body[data-fx]::before, body[data-fx]::after, body[data-fx] .pane::before, body[data-fx] .pane::after { animation: none !important; }
 }
-/* ---------- holidays (holiday.js): along the very top, clear of the buttons */
-body[data-holiday] .side-top, body[data-holiday] .main-top, body[data-holiday] .sidebar { position: relative; }
-body[data-holiday] .side-top::before, body[data-holiday] .main-top::before {
-  content: ""; position: absolute; inset: 0 0 auto; height: 16px; background: var(--garland) repeat-x; pointer-events: none; opacity: 0.9;
-}
-.holiday-btn { margin-right: auto; font-size: 14px; }
-.holiday-btn[hidden] { display: none; }
-.holiday-fall { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; }
-.holiday-fall span { position: absolute; top: -26px; opacity: 0; animation: holiday-fall linear both; }
-@keyframes holiday-fall {
-  0% { transform: none; opacity: 0; }
-  10%, 80% { opacity: 0.6; }
-  100% { transform: translate(var(--sway), 100vh) rotate(200deg); opacity: 0; }
-}
 /* a narrow files pane: the tree above the file, not beside it */
 @container (max-width: 380px) {
   .files .fl-body { flex-direction: column; }

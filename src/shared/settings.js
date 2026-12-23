@@ -4,7 +4,6 @@
 
 const { readShortcut, readShortcuts, readKeyList } = require("./keys");
 const { readFolderColours, readStatusColours, readOneColour } = require("./colours");
-const { HOLIDAYS } = require("./holidays");
 const { readSite } = require("./tickets");
 const { readHighlights } = require("./highlights");
 
@@ -19,7 +18,6 @@ const SETTINGS = [
   { key: "dark-theme", type: "theme", kind: "dark", default: "Maeve Dark", label: "Dark theme", help: "With match-system, used while the system is dark", when: { "match-system": true } },
   { key: "light-theme", type: "theme", kind: "light", default: "Maeve Light", label: "Light theme", help: "With match-system, used while the system is light", when: { "match-system": true } },
 
-  { key: "holiday", type: "choice", options: ["auto", ...HOLIDAYS, "off"], default: "auto", label: "Holiday decorations", help: "auto: each around its own date" },
   { key: "background-opacity", type: "number", default: 100, min: 20, max: 100, step: 5, whole: true, label: "Background opacity", help: "In percent: below 100 the desktop shows through. Leaving 100, or going back, needs a restart of Maeve" },
   { key: "divider-colour", type: "text", default: null, valid: readOneColour, label: "Lines between panes", help: "A colour, e.g. blue or #ff8800" },
   { key: "divider-width", type: "number", default: 1, min: 1, max: 10, step: 1, whole: true, label: "Their width", help: "In pixels, 1 to 10" },

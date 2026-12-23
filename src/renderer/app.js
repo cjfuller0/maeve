@@ -20,7 +20,6 @@ import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
 import { answer } from "./control.js";
 import { ask } from "./dialog.js";
-import { Holiday } from "./holiday.js";
 import { paneState } from "./control.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
@@ -87,8 +86,6 @@ class App {
 
     this.applyChrome();
     this.buildChrome();
-    this.holiday = new Holiday(this);
-    this.holiday.update();
     this.system = new SystemPanel(this.$system, {
       hosts: () => new Map(this.allWs().filter((ws) => ws.ssh).map((ws) => [ws.ssh, this.links.get(ws.ssh)?.state || "off"])),
       current: () => this.cur?.ssh || null,
@@ -134,7 +131,6 @@ class App {
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
       el("div.side-top.drag",
-        this.$holiday = el("button.tool.holiday-btn", { hidden: true, on: { click: () => this.holiday.menu() } }),
         el("div.tools",
           btn("sidebar", `Toggle sidebar (${k("⌘⇧B", "Ctrl+Shift+B")})`, () => this.toggleSidebar()),
           btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")}; child workspace: ${k("⌥⌘T", "Ctrl+Shift+N")})`, () => this.newWorkspace()),
@@ -1235,7 +1231,6 @@ class App {
       },
       "workspace-theme": () => ws && this.askTheme(ws),
       "workspace-icon": () => ws && this.askIcon(ws),
-      "holiday-off": () => this.changeSettings({ holiday: "off" }),
       "reveal-folder": () => ws && !ws.ssh && p && api.reveal(p.cwd()),
       "copy": () => {
         if (p?.kind === "browser" && document.activeElement === p.view) return p.view.copy();
@@ -1323,17 +1318,16 @@ class App {
   }
 
   /** What settings do outside the terminals. */
-  /** What the current workspace is marked with: the user's colour, else a holiday's. */
+  /** What the current workspace is marked with: the user's colour, else the theme's. */
   applyChosen() {
     const own = this.settings["selected-colour"];
-    const colour = own ? resolveColor(own) : this.holiday?.colour;
+    const colour = own && resolveColor(own);
     if (colour) document.documentElement.style.setProperty("--chosen", colour);
     else document.documentElement.style.removeProperty("--chosen");
   }
 
   applyChrome() {
     this.applyChosen();
-    this.holiday?.update();
     const s = this.settings;
     for (const side of ["right", "top", "bottom"]) document.body.classList.toggle(`at-${side}`, s["sidebar-position"] === side);
     document.body.classList.toggle("side-flat", this.flat);

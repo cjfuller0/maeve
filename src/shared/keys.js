@@ -75,7 +75,6 @@ const COMMANDS = {
   "focus-mode": ["Only the Terminals", "Cmd+Shift+Alt+Enter", "Ctrl+Shift+Alt+Enter"],
   "workspace-theme": ["Theme for This Workspace…", null, null],
   "workspace-icon": ["Icon for This Workspace…", null, null],
-  "holiday-off": ["Turn Off Holiday Decorations", null, null],
   "reveal-folder": ["Show Folder in the File Manager", null, null],
   "search-everywhere": ["Search Everywhere…", "Cmd+Shift+H", "Ctrl+Shift+H"],
   "find-next": ["Find Next", "Cmd+G", "F3"],
