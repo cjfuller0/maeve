@@ -17,11 +17,19 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   Agent status, review, files, worktrees and git info work there too, and *Continue on a
   Server…* / *Bring Back* move a repository with its uncommitted work.
 - **Browser pane** beside the terminals: click a listening port to open it. Agents can read
-  and drive the page with `maeve browser`.
+  and drive the page with `maeve browser`. Click with the keyboard, see a page at a phone's
+  size, and open your own servers' self-signed certificates.
 - **Review pane**: what changed in the repository, live. Click a line to comment, and send
-  the comments to the agent, or commit and push from there.
+  the comments to the agent. Commit all or some of the files, discard changes, pull, push and
+  look through the history.
 - **Files pane**: the project's files, an editor, and search in all of them. Ctrl/Cmd+click a
-  path in a terminal to open it at the line.
+  path in a terminal to open it at the line, here or in your own editor (`open-files-in`).
+  Markdown shows as a page, with Mermaid diagrams; pictures, films and PDFs open too.
+- **Search everywhere**: the text of every terminal, and past Claude Code and Codex
+  conversations, which it opens again.
+- **Command marks** (bash, zsh, fish): jump from one command to the next, copy the last one's
+  output, or give it to an agent with `maeve read PANE --last`.
+- **Notes** for each workspace, which agents can add to with `maeve note`.
 - **Agent teams**: `maeve teams` runs Claude Code's teammates as splits.
 - **Attach from anywhere**: `maeve attach` shows a terminal in another one, for example over
   ssh from a phone.
@@ -34,11 +42,13 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
   through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
+  Codex, OpenCode, Gemini, Cursor, Copilot and others have one too, from their log or screen.
   Each agent's vendor logo shows next to its workspace.
 - **Answer from the notifications panel**: it shows what an agent asks, with the choices, and
   takes your reply without leaving the workspace you are in.
 - **Notifications** when an agent needs you: a ring around the pane, the bell panel, the
-  Dock badge on macOS, and a system notification when Maeve isn't focused.
+  Dock badge on macOS, and a system notification when Maeve isn't focused. Mute a workspace,
+  hear only from agents that need you, or use your own sound.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
 - **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
   step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
@@ -112,6 +122,9 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Themes | ⌘⇧K | Ctrl+Shift+K |
 | Settings | ⌘, | Ctrl+Shift+, |
 | Find | ⌘F | Ctrl+Shift+F |
+| Search everywhere / notes | ⌘⇧H / ⌘⌥N | Ctrl+Shift+H / Ctrl+Alt+N |
+| Previous / next command | ⌘↑ / ⌘↓ | Ctrl+Shift+Alt+↑ / ↓ |
+| Click in the browser by letters | ⌘⌥F | Ctrl+Alt+F |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
 
@@ -119,7 +132,8 @@ Change any of them with the `shortcuts` setting, e.g. `shortcuts = split-right: 
 `maeve config keys` lists the names. `global-shortcut` shows or hides Maeve from any app; on
 Wayland, bind `maeve toggle` in your desktop's settings instead.
 
-Shift+Enter sends a newline to Claude Code, Codex and similar agents. On macOS, Option is Meta.
+Shift+Enter sends a newline to Claude Code, Codex and similar agents. On macOS, Option is Alt; if you
+type characters such as @ with it, see `option-key`.
 
 ## The `maeve` command
 
@@ -133,6 +147,8 @@ maeve worktree BRANCH [CMD...]            a workspace on a branch, in its own gi
 maeve toggle                              show or hide Maeve
 maeve open FILE[:LINE]                    in the files pane
 maeve attach [PANE]                       use a terminal from here; Ctrl+] leaves it
+maeve read PANE --last [--json]           what its last command printed
+maeve note [PANE] [TEXT]                  the workspace's notes: read, or add a line
 maeve teams [CLAUDE ARGS]                 Claude Code agent teams, with teammates as splits
 maeve layout save NAME | open NAME | list, or tiled | main-vertical | ...
 maeve zoom | swap | resize | move         arrange panes
@@ -179,7 +195,7 @@ maeve browser click e4                        # or a CSS selector
 maeve browser fill e2 "some text"
 maeve browser wait "Saved"
 maeve browser screenshot page.png
-# also: hover, dblclick, scroll, get, is, press, console, network, cookies, dialog, eval, cdp
+# also: hover, dblclick, scroll, get, is, press, console, network, cookies, dialog, size, eval, cdp
 ```
 
 ### Your own commands

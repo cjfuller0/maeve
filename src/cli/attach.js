@@ -49,8 +49,9 @@ function attach(k, id) {
       stdin.pause();
       stdout.off("resize", onResize);
       k.c.destroy();
-      // whatever modes the program there had set are not for this shell
-      stdout.write("\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?25h\x1b[<u\x1b[0m\r\n");
+      // whatever modes the program there had set are not for this shell. The cursor is saved
+      // first: leaving a second screen that isn't there would put it at the top
+      stdout.write("\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?25h\x1b[<u\x1b[0m\r\n");
       resolve(why);
     };
     const onResize = () => tell({ op: "resize", ...size() });

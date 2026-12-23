@@ -951,7 +951,7 @@ class App {
     const v = p.vendors[0];
     if (!v || v === "claude" || (p.status[v] && !p.status[v].seen)) return; // said by someone who knows
     const working = turn ? turn.working : !!p.activityWord;
-    if (working) p.hasWorked = v;
+    if (working || p.asking) p.hasWorked = v; // or an answered question would show for ever
     const [value, color, icon] = p.asking ? ["Needs input", "orange", "!"] : working ? ["Running", "green", "spinner"] : turn || p.hasWorked === v ? ["Ready", "blue"] : [];
     const was = p.status[v]?.value;
     if (value) p.status[v] = { value, color, icon, priority: 100, seen: true };
