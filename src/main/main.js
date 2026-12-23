@@ -15,8 +15,11 @@ const procinfo = require("./procinfo");
 const shellInt = require("./shell");
 const session = require("./session");
 const { gitInfo, PRCache, prLabel } = require("./git");
+const { CICache } = require("./ci");
 const { Usage } = require("./usage");
 const { buildMenu } = require("./menu");
+const settingsFile = require("../shared/settings-file");
+const { same, defaults } = require("../shared/settings");
 
 const IS_MAC = process.platform === "darwin";
 const HOME = os.homedir();
@@ -47,15 +50,19 @@ const BIN_DIR = path.join(RUNTIME_DIR, "bin");
 const SESSION_FILE = () => path.join(app.getPath("userData"), "session.json");
 const CLAUDE_LOG = () => path.join(app.getPath("userData"), "claude-sessions.log");
 
+// Settings: read at startup, and again whenever the file changes, whoever changed it
+const SETTINGS_FILE = settingsFile.settingsPath();
+let settings = { values: defaults(), problems: [] };
+
 function resolveShell() {
-  const s = process.env.SHELL;
-  if (s && fs.existsSync(s)) return s;
+  for (const s of [settings.values.shell, process.env.SHELL]) if (s && fs.existsSync(s)) return s;
   return IS_MAC ? "/bin/zsh" : "/bin/bash";
 }
-const SHELL = resolveShell();
 
 function which(name) {
-  for (const d of [...(process.env.PATH || "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]) {
+  // an app started from the desktop often has a shorter PATH than the user's shell
+  const own = [".local/bin", ".bun/bin", ".npm-global/bin", ".claude/local"].map((d) => path.join(HOME, d));
+  for (const d of [...(process.env.PATH || "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...own]) {
     const p = path.join(d, name);
     try {
       fs.accessSync(p, fs.constants.X_OK);
@@ -74,8 +81,9 @@ let savedOnQuit = false;
 const ptys = new Map(); // paneId -> {proc, pid}
 const usage = new Usage();
 let runningVendors = new Set();
-let forceSlow = false; // a PR lookup finished: refresh git info on the next tick
+let forceSlow = false; // a PR or CI lookup finished: refresh git info on the next tick
 const prs = new PRCache(which("gh"), () => (forceSlow = true));
+const ci = new CICache(which("gh"), () => (forceSlow = true));
 let gitByPane = {};
 let claudeSettings = null;
 
@@ -165,6 +173,9 @@ function onMessage(msg) {
 }
 
 // ---------------------------------------------------------------- window
+/** The theme's colours, before the renderer loads: no flash of the wrong background. */
+const savedBg = (s) => (/^#[0-9a-f]{6}$/i.test(s?.theme?.bg || "") ? s.theme.bg : "#1e2127");
+
 function createWindow(saved) {
   const b = saved?.window;
   const onScreen = b && screen.getAllDisplays().some((d) => {
@@ -179,7 +190,7 @@ function createWindow(saved) {
     minHeight: 320,
     title: "Maeve",
     show: false,
-    backgroundColor: IS_MAC ? "#00000000" : "#1e2127",
+    backgroundColor: IS_MAC ? "#00000000" : savedBg(saved),
     ...(IS_MAC
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 14 }, vibrancy: "sidebar", visualEffectState: "active" }
       : { autoHideMenuBar: true, icon: path.join(__dirname, "..", "..", "icons", "maeve.png") }),
@@ -261,7 +272,7 @@ function spawnPane({ paneId, cwd, run, cols, rows }) {
     MAEVE_CLAUDE_SETTINGS: claudeSettings || "",
   });
   if (IS_MAC && !env.LANG) env.LANG = "en_US.UTF-8";
-  const spec = shellInt.spawnSpec(SHELL, {
+  const spec = shellInt.spawnSpec(resolveShell(), {
     integrationDir: path.join(RUNTIME_DIR, "shell"), binDir: BIN_DIR, login: IS_MAC, env,
   });
   let proc;
@@ -343,7 +354,10 @@ async function tick() {
       panes[id].ports = [...ps].sort((a, b) => a - b);
       if (panes[id].cwd) {
         const gi = gitInfo(panes[id].cwd);
-        gitByPane[id] = gi ? { branch: gi.branch, pr: prLabel(prs.get(gi.root, gi.branch)) } : null;
+        gitByPane[id] = gi ? { branch: gi.branch, 
+          pr: settings.values["show-git"] ? prLabel(prs.get(gi.root, gi.branch)) : null,
+          ci: settings.values["show-ci"] ? ci.get(gi.root, gi.branch) : null,
+        } : null;
       }
     }
     panes.__git = gitByPane;
@@ -354,13 +368,65 @@ async function tick() {
   if (changed) sendUsage();
 }
 
-function sendUsage() {
+// ---------------------------------------------------------------- usage
+const VENDOR_COMMANDS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
+let scanning = false;
+let scanned = false;
+
+async function sendUsage() {
+  const show = () => send("usage", {
+    ...usage.summary(settings.values["usage-period"]),
+    loading: !scanned,
+    running: [...runningVendors],
+    installed: Object.keys(VENDOR_COMMANDS).filter((v) => which(VENDOR_COMMANDS[v])),
+  });
+  show(); // what is known now; the logs can take a moment
+  if (scanning) return;
+  scanning = true;
   try {
-    usage.scan();
+    await usage.scan();
   } catch (e) {
     console.error("maeve: usage scan failed:", e.message);
+  } finally {
+    scanning = false;
+    scanned = true;
   }
-  send("usage", { ...usage.summary(), running: [...runningVendors], labels: Object.fromEntries(procinfo.VENDORS.map((v) => [v.id, v.label])) });
+  show();
+}
+
+// ---------------------------------------------------------------- settings
+function settingsState() {
+  return {
+    ...settings, path: SETTINGS_FILE, displayPath: settingsFile.tilde(SETTINGS_FILE),
+    dataPath: settingsFile.tilde(app.getPath("userData")),
+  };
+}
+
+function reloadSettings() {
+  const next = settingsFile.load(SETTINGS_FILE);
+  if (same(next, settings)) return;
+  const usageChanged = next.values["usage-period"] !== settings.values["usage-period"];
+  settings = next;
+  forceSlow = true;
+  send("settings:changed", settingsState());
+  if (usageChanged) sendUsage();
+}
+
+function startSettings(saved) {
+  try {
+    // themes chosen before there was a settings file
+    const t = saved?.theme || {};
+    settingsFile.ensure(SETTINGS_FILE, {
+      ...(["system", "light"].includes(t.appearance) ? { appearance: t.appearance } : {}),
+      ...(typeof t.dark === "string" ? { "dark-theme": t.dark } : {}),
+      ...(typeof t.light === "string" ? { "light-theme": t.light } : {}),
+    });
+  } catch (e) {
+    console.error("maeve: could not create the settings file:", e.message);
+  }
+  settings = settingsFile.load(SETTINGS_FILE);
+  // polling the path copes with editors that replace the file, and with symlinks
+  fs.watchFile(SETTINGS_FILE, { interval: 700 }, reloadSettings);
 }
 
 // ---------------------------------------------------------------- ipc
@@ -409,8 +475,8 @@ function wireIpc() {
     Menu.buildFromTemplate(toTemplate(items)).popup({ window: win, callback: () => setTimeout(() => resolve(chosen), 0) });
   }));
   ipcMain.on("notify", (_e, { title, body, paneId }) => {
-    if (!Notification.isSupported()) return;
-    const n = new Notification({ title, body, silent: false });
+    if (!settings.values["desktop-notifications"] || !Notification.isSupported()) return;
+    const n = new Notification({ title, body, silent: !settings.values["notification-sound"] });
     n.on("click", () => {
       win.show();
       win.focus();
@@ -433,6 +499,24 @@ function wireIpc() {
     }
   });
   ipcMain.on("usage:refresh", () => sendUsage());
+  ipcMain.handle("settings:get", settingsState);
+  ipcMain.handle("settings:set", (_e, changes) => {
+    let error = null;
+    try {
+      settingsFile.change(SETTINGS_FILE, changes);
+    } catch (e) {
+      error = e.message;
+    }
+    reloadSettings();
+    return { ...settingsState(), error };
+  });
+  ipcMain.on("settings:reveal", () => eshell.showItemInFolder(SETTINGS_FILE));
+  ipcMain.on("theme:appearance", (_e, mode) => {
+    if (["system", "light", "dark"].includes(mode) && nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
+  });
+  ipcMain.on("theme:bg", (_e, color) => {
+    if (!IS_MAC && win && /^#[0-9a-f]{6}$/i.test(color)) win.setBackgroundColor(color);
+  });
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -448,12 +532,13 @@ if (RELAUNCHING) {
     win.focus();
   });
   app.whenReady().then(() => {
-    nativeTheme.themeSource = "dark";
     installRuntime();
     serve();
     wireIpc();
     Menu.setApplicationMenu(buildMenu((cmd, arg) => send("command", cmd, arg)));
     const saved = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
+    startSettings(saved);
+    nativeTheme.themeSource = settings.values.appearance;
     createWindow(saved);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);

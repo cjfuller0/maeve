@@ -21,6 +21,7 @@ export class Workspace {
     this.logs = []; // [{level, source, message, t}]
     this.branch = null;
     this.pr = null;
+    this.ci = null; // {state, workflow, detail, url, title}: GitHub Actions for the branch
     this.el = el("div.ws-root");
     this.root = this._build(layout || { cwd: cwd || app.env.home }, run);
     this.el.append(this.root.el || this.root.pane.el);

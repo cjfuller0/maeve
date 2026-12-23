@@ -1,6 +1,6 @@
-// The usage panel at the bottom of the sidebar: tokens per vendor over the last 5
-// hours (stacked bars, one per 10 minutes) and plan-limit use where the vendor exposes
-// it, for the vendors whose agents are running anywhere in Maeve.
+// The usage panel at the bottom of the sidebar: how much each vendor's agents were used
+// over a period (5 hours to 30 days), side by side: tokens over time, each vendor's
+// share, and plan-limit use where the vendor exposes it.
 import { el, fmtTokens, until, ago } from "./util.js";
 import { VENDORS, ORDER, vendorIcon } from "./vendors.js";
 
@@ -10,11 +10,16 @@ const svg = (tag, attrs = {}) => {
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
   return n;
 };
+const PERIOD_WORDS = { "5h": "5 hours", "24h": "24 hours", "7d": "7 days", "30d": "30 days" };
+const pct = (x) => (x > 0 && x < 0.005 ? "<1%" : x < 1 && x >= 0.995 ? ">99%" : `${Math.round(x * 100)}%`);
+const sessions = (n) => `${n} session${n === 1 ? "" : "s"}`;
 const STATUS = { warning: "#e5c07b", critical: "#e06c75" };
 
 export class UsagePanel {
-  constructor(root) {
+  /** opts: {setPeriod(p), vendors(): the usage-vendors setting} */
+  constructor(root, opts) {
     this.root = root;
+    this.opts = opts;
     this.data = null;
     this.table = false;
     this.tip = el("div.usage-tip");
@@ -26,30 +31,58 @@ export class UsagePanel {
     this.render();
   }
 
+  /** The vendors to list: the setting's, or those installed, running or used. */
+  shown() {
+    const d = this.data;
+    const picked = this.opts.vendors();
+    return ORDER.filter((v) => (picked ? picked.includes(v)
+      : d.running.includes(v) || d.installed.includes(v) || d.vendors[v]?.total > 0));
+  }
+
   render() {
     const d = this.data;
     const root = this.root;
+    this.hideTip();
     root.replaceChildren();
     if (!d) return;
-    const shown = ORDER.filter((v) => d.running.includes(v));
-    const head = el("div.usage-head",
+    const shown = this.shown();
+    // vendors that keep logs here can be compared; the rest can only be named
+    const known = shown.filter((v) => d.vendors[v]);
+    const unknown = shown.filter((v) => !d.vendors[v]);
+    const total = known.reduce((s, v) => s + d.vendors[v].total, 0);
+    const share = (v) => (total ? d.vendors[v].total / total : 0);
+    root.append(el("div.usage-head",
       el("span.usage-title", { text: "Usage" }),
-      el("span.usage-span", { text: "last 5h" }),
-      shown.length ? el("button.usage-toggle", {
+      el("span.usage-periods", { role: "group", "aria-label": "Period" }, Object.keys(PERIOD_WORDS).map((p) => el(`button${p === d.period ? ".on" : ""}`, {
+        text: p, title: `The last ${PERIOD_WORDS[p]}`, "aria-pressed": String(p === d.period), on: { click: () => this.opts.setPeriod(p) },
+      }))),
+      known.length ? el("button.usage-toggle", {
         title: this.table ? "Show chart" : "Show as a table",
         text: this.table ? "Chart" : "Table",
         on: { click: () => { this.table = !this.table; this.render(); } },
-      }) : null);
-    root.append(head);
+      }) : null));
     if (!shown.length) {
-      root.append(el("div.usage-empty", { text: "No agents running" }));
+      root.append(el("div.usage-empty", { text: "No coding agents found" }));
       return;
     }
-    const withBins = shown.filter((v) => d.vendors[v]?.bins?.some((x) => x > 0));
-    if (this.table) root.append(this.renderTable(shown));
-    else if (withBins.length) root.append(this.renderChart(withBins));
-    else root.append(el("div.usage-empty", { text: "No tokens in the last 5 hours" }));
-    if (!this.table) root.append(this.renderLegend(shown));
+    if (this.table && known.length) root.append(this.renderTable(known, share, total));
+    else if (known.length) {
+      const used = known.filter((v) => d.vendors[v].total > 0);
+      if (used.length) root.append(this.renderChart(used), this.renderShare(used, share));
+      else root.append(el("div.usage-empty", { text: d.loading ? "Reading the agents' logs…" : `No tokens in the last ${PERIOD_WORDS[d.period]}` }));
+      root.append(this.renderLegend(known, share));
+    }
+    if (unknown.length) {
+      root.append(el("div.usage-nodata", {
+        title: "These agents don't keep token counts on this computer that Maeve can read, so they aren't in the comparison",
+      }, unknown.map((v) => vendorIcon(v, 11)), el("span", { text: `${unknown.map((v) => VENDORS[v].label).join(", ")}: no usage data` })));
+    }
+  }
+
+  /** Each vendor's part of all the tokens, as one bar. The legend has the numbers. */
+  renderShare(vendors, share) {
+    return el("div.usage-share", { role: "img", "aria-label": `Share of tokens: ${vendors.map((v) => `${VENDORS[v].label} ${pct(share(v))}`).join(", ")}` },
+      vendors.map((v) => el("span", { title: `${VENDORS[v].label}: ${pct(share(v))} of tokens`, style: { flexGrow: String(share(v)), background: VENDORS[v].series } })));
   }
 
   renderChart(vendors) {
@@ -62,7 +95,7 @@ export class UsagePanel {
     const totals = Array.from({ length: n }, (_, i) => vendors.reduce((s, v) => s + (d.vendors[v].bins[i] || 0), 0));
     const max = Math.max(...totals, 1);
     const chart = svg("svg", { viewBox: `0 0 ${W} ${H + 12}`, class: "usage-chart", role: "img",
-      "aria-label": `Tokens per 10 minutes over the last 5 hours: ${vendors.map((v) => `${VENDORS[v].label} ${fmtTokens(d.vendors[v].total)}`).join(", ")}` });
+      "aria-label": `Tokens over the last ${PERIOD_WORDS[d.period]}: ${vendors.map((v) => `${VENDORS[v].label} ${fmtTokens(d.vendors[v].total)}`).join(", ")}` });
     chart.append(svg("line", { x1: 0, x2: W, y1: H + 0.5, y2: H + 0.5, class: "usage-base" }));
     for (let i = 0; i < n; i++) {
       const x = i * (bw + gap);
@@ -91,24 +124,24 @@ export class UsagePanel {
       t.textContent = text;
       return t;
     };
-    chart.append(lbl(0, "start", "5h ago"), lbl(W, "end", "now"));
+    chart.append(lbl(0, "start", `${d.period} ago`), lbl(W, "end", "now"));
     return chart;
   }
 
-  renderLegend(vendors) {
+  renderLegend(vendors, share) {
     const d = this.data;
     const box = el("div.usage-legend");
     for (const v of vendors) {
       const u = d.vendors[v];
-      const row = el("div.usage-row",
-        el("span.usage-swatch", { style: { background: VENDORS[v].series } }),
-        vendorIcon(v, 12),
-        el("span.usage-name", { text: VENDORS[v].label }),
-        el("span.usage-total", { text: u ? fmtTokens(u.total) : "–", title: u ? `${u.total.toLocaleString()} tokens in the last 5 hours (input + cache writes + output)` : "No local usage data for this agent" }));
-      box.append(row);
-      const limits = u?.limits?.windows || [];
-      if (limits.length) box.append(this.renderLimits(v, u.limits));
-      else if (!u) box.append(el("div.usage-note", { text: "no local usage data" }));
+      box.append(el("div.usage-row", {
+        title: `${VENDORS[v].label}, last ${PERIOD_WORDS[d.period]}: ${u.total.toLocaleString()} tokens (input + cache writes + output) in ${sessions(u.sessions)}`,
+      },
+      el("span.usage-swatch", { style: { background: VENDORS[v].series } }),
+      vendorIcon(v, 12),
+      el("span.usage-name", { text: VENDORS[v].label }),
+      el("span.usage-total", { text: fmtTokens(u.total) }),
+      el("span.usage-pct", { text: pct(share(v)) })));
+      if (u.limits?.windows?.length) box.append(this.renderLimits(v, u.limits));
     }
     return box;
   }
@@ -129,17 +162,23 @@ export class UsagePanel {
     return wrap;
   }
 
-  renderTable(vendors) {
+  renderTable(vendors, share, total) {
     const d = this.data;
-    const t = el("table.usage-table");
-    t.append(el("tr", el("th", { text: "Agent" }), el("th", { text: "Tokens 5h" }), el("th", { text: "Limits" })));
+    const t = el("table.usage-table", { title: "Tokens are input + cache writes + output" },
+      el("tr", ["Agent", "Share", "Tokens", "Sessions"].map((h) => el("th", { text: h }))));
     for (const v of vendors) {
       const u = d.vendors[v];
-      const lim = (u?.limits?.windows || []).map((w) => `${w.label} ${Math.round(w.pct)}%`).join(", ") || "–";
       t.append(el("tr",
         el("td", vendorIcon(v, 11), " ", VENDORS[v].label),
-        el("td", { text: u ? u.total.toLocaleString() : "no data" }),
-        el("td", { text: lim })));
+        el("td", { text: pct(share(v)) }),
+        el("td", { text: fmtTokens(u.total), title: u.total.toLocaleString() }),
+        el("td", { text: String(u.sessions) })));
+      const lim = (u.limits?.windows || []).map((w) => `${w.label} ${Math.round(w.pct)}%`).join(", ");
+      if (lim) t.append(el("tr.usage-lim", el("td", { colspan: "4", text: `Limits used: ${lim}` })));
+    }
+    if (vendors.length > 1) {
+      t.append(el("tr.usage-sum", el("td", { text: "Total" }), el("td"), el("td", { text: fmtTokens(total), title: total.toLocaleString() }),
+        el("td", { text: String(vendors.reduce((s, v) => s + d.vendors[v].sessions, 0)) })));
     }
     return t;
   }
@@ -149,7 +188,9 @@ export class UsagePanel {
     const t0 = new Date(d.start + i * d.binMs);
     const t1 = new Date(d.start + (i + 1) * d.binMs);
     const hm = (t) => t.toTimeString().slice(0, 5);
-    this.tip.replaceChildren(el("div.tip-head", { text: `${hm(t0)}–${hm(t1)}` }));
+    const day = (t) => t.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    const times = `${hm(t0)}–${hm(t1)}`;
+    this.tip.replaceChildren(el("div.tip-head", { text: d.binMs >= 86400_000 ? day(t0) : d.period === "5h" ? times : `${day(t0)}, ${times}` }));
     for (const v of vendors) {
       this.tip.append(el("div.tip-row",
         el("span.usage-swatch", { style: { background: VENDORS[v].series } }),

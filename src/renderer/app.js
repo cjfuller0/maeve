@@ -7,6 +7,10 @@ import { UsagePanel } from "./usage.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
 import { decide } from "../shared/claude-session.js";
+import { getTheme, findTheme, DEFAULT_DARK, DEFAULT_LIGHT } from "./themes.js";
+import { ThemePicker } from "./theme-picker.js";
+import { SettingsPanel } from "./settings-panel.js";
+import { same } from "../shared/settings.js";
 
 const api = window.maeve;
 const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
@@ -25,11 +29,9 @@ class App {
     this.env = await api.env();
     const mac = this.env.platform === "darwin";
     document.body.classList.add(mac ? "mac" : "linux");
-    this.font = {
-      family: this.env.font || (mac ? '"SF Mono", Menlo, Monaco, monospace'
-        : '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace'),
-      size: mac ? 13 : 14,
-    };
+    this.settingsState = await api.settings();
+    this.settings = this.settingsState.values;
+    this.font = this.fontFromSettings();
     this.fontScale = 1;
     this.groups = [new Group(null)];
     this.cur = null;
@@ -41,10 +43,15 @@ class App {
     this.editing = null;
 
     this.buildChrome();
-    this.usage = new UsagePanel(this.$usage);
+    this.usage = new UsagePanel(this.$usage, {
+      setPeriod: (p) => this.changeSettings({ "usage-period": p }),
+      vendors: () => this.settings["usage-vendors"],
+    });
+    this.$usage.hidden = !this.settings["show-usage"];
     this.wire();
 
     const saved = await api.loadSession();
+    this.initTheme();
     if (!this.restore(saved)) {
       const start = this.env.openCwd || (this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home);
       this.newWorkspace({ cwd: start });
@@ -65,6 +72,8 @@ class App {
     this.$bellCount = el("span.bell-count");
     this.$bell = el("button.tool.bell", { title: `Notifications (${k("⌘⇧I", "Ctrl+Shift+I")})`, on: { click: () => this.toggleNotes() } },
       svgIcon("bell"), this.$bellCount);
+    this.picker = new ThemePicker(this);
+    this.settingsPanel = new SettingsPanel(this);
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
       el("div.side-top.drag",
@@ -83,6 +92,8 @@ class App {
       el("div.tools",
         btn("split-right", `Split right (${k("⌘D", "Ctrl+Shift+D")})`, () => this.cur?.split("h")),
         btn("split-down", `Split down (${k("⌘⇧D", "Ctrl+Shift+E")})`, () => this.cur?.split("v")),
+        btn("palette", `Themes (${k("⌘⇧K", "Ctrl+Shift+K")})`, () => this.picker.open()),
+        btn("gear", `Settings (${k("⌘,", "Ctrl+Shift+,")})`, () => this.settingsPanel.open()),
         this.$bell));
     this.$notes = el("div.notes-panel");
     this.$preview = el("div.preview");
@@ -136,6 +147,7 @@ class App {
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
     api.onUsage((data) => this.usage.update(data));
+    api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
     api.onCommand((cmd, arg) => this.command(cmd, arg));
     api.onFocusPane((id) => {
       const p = this.panesById.get(id);
@@ -171,6 +183,7 @@ class App {
       sidebar_width: this.sidebarWidth,
       sidebar_visible: !document.body.classList.contains("no-sidebar"),
       font_scale: this.fontScale,
+      theme: { bg: this.theme.vars["--bg"] }, // for the window, before the settings are read
       groups: this.groups.map((g) => ({
         name: g.name, color: g.color, collapsed: g.collapsed,
         workspaces: g.workspaces.map(function ser(ws) {
@@ -283,7 +296,11 @@ class App {
    * link opened from a tab). Otherwise next to the current one, unless group or root
    * says to start at the top level of a group. */
   newWorkspace({ cwd, group, name, run, parent = null, root = false } = {}) {
-    if (cwd == null) cwd = (parent || this.cur)?.focused?.cwd() || this.env.home;
+    if (cwd == null) {
+      // a child always starts where its parent is
+      const from = parent || (this.settings["new-workspace-directory"] === "current" ? this.cur : null);
+      cwd = from?.focused?.cwd() || this.env.home;
+    }
     const ws = new Workspace(this, { cwd, name, run });
     const cur = this.cur;
     if (parent) {
@@ -470,6 +487,7 @@ class App {
         ],
       },
       null,
+      ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
       { id: "close", label: "Close Workspace" },
     ];
@@ -486,6 +504,7 @@ class App {
     else if (id === "newgroup") this.newGroup({ withWs: ws });
     else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
+    else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
     else if (id === "close") ws.close();
   }
 
@@ -576,6 +595,7 @@ class App {
   toggleNotes() {
     const open = !this.$notes.classList.contains("open");
     this.$notes.classList.toggle("open", open);
+    if (open) this.picker.close(true);
     if (open) this.fillNotes();
   }
 
@@ -656,6 +676,9 @@ class App {
       case "clear-log":
         if (p) p.ws.logs = [];
         break;
+      case "theme":
+        this.themeMessage(msg);
+        return;
       default:
         return;
     }
@@ -692,6 +715,7 @@ class App {
       const g = (ws.focused || ws.panes[0])?.git;
       ws.branch = g?.branch || null;
       ws.pr = g?.pr || null;
+      ws.ci = g?.ci || null;
     }
     this.refresh();
   }
@@ -719,6 +743,8 @@ class App {
       "jump-unread": () => this.jumpToUnread(),
       "notifications": () => this.toggleNotes(),
       "toggle-sidebar": () => this.toggleSidebar(),
+      "settings": () => (this.settingsPanel.isOpen ? this.settingsPanel.close() : this.settingsPanel.open()),
+      "themes": () => (this.picker.isOpen ? this.picker.close(true) : this.picker.open()),
       "copy": () => {
         const s = p?.term.getSelection();
         if (s) navigator.clipboard.writeText(s);
@@ -746,6 +772,134 @@ class App {
       },
     };
     actions[cmd]?.();
+  }
+
+  // ------------------------------------------------------------ settings
+  fontFromSettings() {
+    const mac = this.env.platform === "darwin";
+    const own = this.env.font || this.settings["font-family"];
+    const fallback = mac ? '"SF Mono", Menlo, Monaco, monospace'
+      : '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace';
+    const quoted = own && !/[",]/.test(own) ? `"${own}"` : own;
+    return { family: own ? `${quoted}, ${fallback}` : fallback, size: this.settings["font-size"] || (mac ? 13 : 14) };
+  }
+
+  /** The xterm.js options that settings control (the size also depends on the zoom). */
+  termOptions() {
+    const s = this.settings;
+    return {
+      fontFamily: this.font.family, lineHeight: s["line-height"], scrollback: s.scrollback,
+      cursorStyle: s["cursor-style"], cursorBlink: s["cursor-blink"],
+    };
+  }
+
+  async changeSettings(changes) {
+    const st = await api.setSettings(changes);
+    if (st.error) {
+      // say so where it can be fixed (e.g. a read-only file)
+      this.applySettings(st);
+      this.settingsPanel.open();
+      this.settingsPanel.error = st.error;
+      this.settingsPanel.refresh();
+    } else this.applySettings(st);
+  }
+
+  /** Take on settings read from the file. */
+  applySettings(st) {
+    const old = this.settings;
+    this.settingsState = st;
+    this.settings = st.values;
+    if (same(old, this.settings)) return;
+    this.font = this.fontFromSettings();
+    const px = Math.round(this.font.size * this.fontScale * 10) / 10;
+    for (const p of this.panesById.values()) p.applySettings(px);
+    if (["appearance", "dark-theme", "light-theme"].some((k) => old[k] !== this.settings[k])) {
+      this.themeCfg = this.themeFromSettings();
+      this.applyTheme();
+    }
+    this.$usage.hidden = !this.settings["show-usage"];
+    this.usage.render();
+    this.refresh();
+  }
+
+  // ------------------------------------------------------------ themes
+  /** {appearance: system|light|dark, dark: theme name, light: theme name} */
+  themeFromSettings() {
+    const s = this.settings;
+    return {
+      appearance: s.appearance,
+      dark: findTheme(s["dark-theme"]) || DEFAULT_DARK,
+      light: findTheme(s["light-theme"]) || DEFAULT_LIGHT,
+    };
+  }
+
+  themeProblems() {
+    return ["dark-theme", "light-theme"].filter((k) => !findTheme(this.settings[k]))
+      .map((k) => ({ line: 0, message: `${k}: there is no theme called "${this.settings[k]}"` }));
+  }
+
+  initTheme() {
+    this.themeCfg = this.themeFromSettings();
+    this.darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    this.darkQuery.addEventListener("change", () => this.themeCfg.appearance === "system" && this.applyTheme());
+    this.applyTheme();
+  }
+
+  /** From `maeve theme`: open the picker, or set themes / the appearance. */
+  themeMessage(msg) {
+    if (msg.action === "open") return this.picker.open();
+    if (msg.action !== "set") return;
+    const cfg = { ...this.themeCfg };
+    if (["system", "light", "dark"].includes(msg.appearance)) cfg.appearance = msg.appearance;
+    for (const slot of ["dark", "light"]) if (findTheme(msg[slot])) cfg[slot] = findTheme(msg[slot]);
+    if (findTheme(msg.name)) {
+      const slot = cfg.appearance === "system" ? (this.systemDark() ? "dark" : "light") : cfg.appearance;
+      cfg[slot] = findTheme(msg.name);
+    }
+    this.setThemeCfg(cfg);
+  }
+
+  systemDark() {
+    return this.darkQuery.matches;
+  }
+
+  /** The theme name the settings call for right now. */
+  activeThemeName() {
+    const c = this.themeCfg;
+    const mode = c.appearance === "system" ? (this.systemDark() ? "dark" : "light") : c.appearance;
+    return c[mode];
+  }
+
+  setThemeCfg(cfg) {
+    const changes = {};
+    for (const [k, key] of [["appearance", "appearance"], ["dark", "dark-theme"], ["light", "light-theme"]]) {
+      if (cfg[k] !== this.themeCfg[k]) changes[key] = cfg[k];
+    }
+    this.themeCfg = { ...cfg };
+    this.applyTheme();
+    if (Object.keys(changes).length) this.changeSettings(changes);
+  }
+
+  /** Show a theme without choosing it (the picker's preview). */
+  previewTheme(name) {
+    this.applyTheme(name);
+  }
+
+  applyTheme(name = this.activeThemeName()) {
+    // native menus and scrollbars follow the appearance; "system" also lets the
+    // prefers-color-scheme query keep reporting the OS's own setting
+    api.setAppearance(this.themeCfg.appearance);
+    const t = getTheme(name);
+    if (this.theme === t) return;
+    this.theme = t;
+    const root = document.documentElement;
+    for (const [k, v] of Object.entries(t.vars)) root.style.setProperty(k, String(v));
+    root.style.colorScheme = t.dark ? "dark" : "light";
+    document.body.classList.toggle("light", !t.dark);
+    if (t.fx) document.body.dataset.fx = t.fx;
+    else delete document.body.dataset.fx;
+    for (const p of this.panesById.values()) p.term.options.theme = t.term;
+    api.setWindowBg(t.vars["--bg"]);
   }
 
   setFontScale(s) {
@@ -779,7 +933,7 @@ class App {
 
   refocus() {
     requestAnimationFrame(() => {
-      if (!this.editing && document.activeElement?.tagName !== "INPUT") this.cur?.focused?.focus();
+      if (!this.editing && !this.settingsPanel.isOpen && document.activeElement?.tagName !== "INPUT") this.cur?.focused?.focus();
     });
   }
 
@@ -914,17 +1068,32 @@ class App {
     return row;
   }
 
+  /** GitHub Actions for the workspace's branch; a click opens the run. */
+  ciLine(ws) {
+    const { state, workflow, detail, title } = ws.ci;
+    const icon = { passed: "✓", failed: "✕", waiting: "!", queued: "○", cancelled: "⊘" }[state];
+    return el(`div.ws-ci.ci-${state}`, { title },
+      state === "running" ? el("span.spinner") : el("span.ci-icon", { text: icon }),
+      el("span.ci-text", {
+        text: `${workflow} ${state}${detail ? ` · ${detail}` : ""}`,
+        on: {
+          click: (e) => { e.stopPropagation(); if (ws.ci) api.openExternal(ws.ci.url); },
+          dblclick: (e) => e.stopPropagation(),
+        },
+      }));
+  }
+
   wsRow(ws, depth = 0, last = false) {
     const editing = this.editing?.ws === ws;
     const hidden = ws.collapsed ? flatTree(ws.children) : [];
     const statuses = ws.statuses();
     const parts = [];
     const cwd = (ws.focused || ws.panes[0])?.cwd();
-    if (ws.branch) {
+    if (ws.branch && this.settings["show-git"]) {
       parts.push(`⎇ ${ws.branch}`);
       if (ws.pr) parts.push(ws.pr);
     } else if (cwd && cwd !== this.env.home) parts.push(cwd.replace(this.env.home, "~"));
-    if (ws.ports.length) parts.push(ws.ports.slice(0, 4).map((p) => `:${p}`).join(" "));
+    if (ws.ports.length && this.settings["show-ports"]) parts.push(ws.ports.slice(0, 4).map((p) => `:${p}`).join(" "));
     if (ws.panes.length > 1) parts.push(`${ws.panes.length} panes`);
     if (!parts.length) {
       const t = (ws.focused || ws.panes[0])?.title;
@@ -1025,7 +1194,8 @@ class App {
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),
     pills.length ? el("div.pills", pills) : null,
     parts.length ? el("div.ws-meta", { text: parts.join("  ·  ") }) : null,
-    cmds.length ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
+    ws.ci && this.settings["show-ci"] ? this.ciLine(ws) : null,
+    cmds.length && this.settings["show-commands"] ? el("div.ws-proc", { text: cmds.map((c) => `▸ ${c}`).join("  ") }) : null,
     prog ? el("div.ws-progress",
       el(`div.bar${hint === 2 ? ".error" : hint === 4 ? ".paused" : hint === 3 ? ".busy" : ""}`,
         el("div.fill", { style: { width: `${Math.max(0, Math.min(1, prog.value)) * 100}%` } })),
@@ -1041,6 +1211,7 @@ class App {
   // ------------------------------------------------------------ hover preview
   schedulePreview(ws, row) {
     clearTimeout(this._prevT);
+    if (!this.settings["hover-preview"]) return;
     const rect = row.getBoundingClientRect();
     this._prevT = setTimeout(() => this.showPreview(ws, rect), 450);
   }
@@ -1094,6 +1265,8 @@ const ICONS = {
   folder: "M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10.9a1 1 0 0 1-1-1zM8 7.5v4M6 9.5h4",
   "split-right": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM8 3v10",
   "split-down": "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM1.5 8h13",
+  palette: "M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.4-.7 1.1-1.4-.3-.9.3-1.8 1.3-1.8h1.5a1.9 1.9 0 0 0 1.9-1.9C13.8 4.9 11.3 2.2 8 2.2zM5 8h.01M6.3 5.2h.01M9.4 4.8h.01",
+  gear: "M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6zM6 9.7a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6z",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 13.8a1.6 1.6 0 0 0 3 0",
 };
 function svgIcon(name) {

@@ -5,21 +5,6 @@ export const GROUP_COLORS = {
   red: "#e06c75", purple: "#c678dd", pink: "#f5a3c7", gray: "#8b93a1",
 };
 
-export const THEME = {
-  foreground: "#d7dae0",
-  background: "#1e2127",
-  cursor: "#d7dae0",
-  cursorAccent: "#1e2127",
-  selectionBackground: "#3e4451",
-  scrollbarSliderBackground: "rgba(255, 255, 255, 0.12)",
-  scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.22)",
-  scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.3)",
-  black: "#282c34", red: "#e06c75", green: "#98c379", yellow: "#e5c07b",
-  blue: "#61afef", magenta: "#c678dd", cyan: "#56b6c2", white: "#abb2bf",
-  brightBlack: "#5c6370", brightRed: "#e06c75", brightGreen: "#98c379", brightYellow: "#e5c07b",
-  brightBlue: "#61afef", brightMagenta: "#c678dd", brightCyan: "#56b6c2", brightWhite: "#ffffff",
-};
-
 export function resolveColor(c) {
   const v = GROUP_COLORS[c || ""] || c || "";
   return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(v) ? v : null;

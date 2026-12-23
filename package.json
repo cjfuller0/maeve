@@ -27,6 +27,7 @@
     ],
     "asarUnpack": [
       "src/cli/**",
+      "src/shared/**",
       "node_modules/node-pty/**",
       "icons/maeve.png"
     ],

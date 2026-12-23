@@ -120,7 +120,7 @@ start() {
   else (cd "$HOME" && nohup "$APP_BIN" $SANDBOX ${1:+"--cwd=$1"} >/dev/null 2>&1 &); fi
 }
 case "${1:-}" in
-  notify|new|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|claude-hook|claude-statusline)
+  notify|new|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|theme|themes|config|settings|claude-hook|claude-statusline)
     cli "$@"; exit $? ;;
   help|-h|--help)
     sed -n '3,7p' "$0" | sed 's/^#//'; echo; cli help; exit 0 ;;
@@ -131,7 +131,7 @@ case "${1:-}" in
     [ "$OS" = linux ] && rmdir "$(dirname "$APP")" 2>/dev/null
     [ "$OS" = linux ] && rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/maeve.desktop"
     rm -f "$0"
-    echo "Maeve is uninstalled. Your sessions and settings are still in its settings folder."
+    echo "Maeve is uninstalled. Your settings are still in ~/.config/maeve; saved sessions are kept too."
     exit 0 ;;
   "")
     start; exit 0 ;;

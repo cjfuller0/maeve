@@ -5,7 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
-import { THEME, el, newId } from "./util.js";
+import { el, newId } from "./util.js";
 import { agentActivity } from "../shared/activity.js";
 
 const api = window.maeve;
@@ -35,15 +35,13 @@ export class Pane {
 
     const mac = app.env.platform === "darwin";
     this.term = new Terminal({
-      fontFamily: app.font.family,
+      ...app.termOptions(),
       fontSize: Math.round(app.font.size * app.fontScale * 10) / 10,
-      lineHeight: 1.12,
-      theme: THEME,
-      scrollback: 20000,
+      theme: app.theme.term,
+      allowTransparency: true, // themes whose wallpaper shows through the terminal
       allowProposedApi: true,
       macOptionIsMeta: true,
       macOptionClickForcesSelection: true,
-      cursorStyle: "block",
       drawBoldTextInBrightColors: false,
       smoothScrollDuration: 0,
     });
@@ -58,7 +56,16 @@ export class Pane {
 
     this.term.onData((d) => api.write(this.id, d));
     this.term.onBinary((d) => api.write(this.id, d));
-    this.term.onBell(() => app.notify(this, "", "Bell"));
+    this.term.onBell(() => app.settings["notify-on-bell"] && app.notify(this, "", "Bell"));
+    // copy on select, once the selection settles (not for matches the find bar selects)
+    this.term.onSelectionChange(() => {
+      clearTimeout(this._copyT);
+      if (!app.settings["copy-on-select"]) return;
+      this._copyT = setTimeout(() => {
+        const text = this.term.getSelection();
+        if (text && this.hasFocus()) navigator.clipboard.writeText(text);
+      }, 150);
+    });
     this.term.onTitleChange((t) => {
       this.title = t;
       app.refreshSoon();
@@ -127,6 +134,11 @@ export class Pane {
       this.sentSize = true;
       api.resize(this.id, this.term.cols, this.term.rows);
     }
+  }
+
+  applySettings(px) {
+    Object.assign(this.term.options, this.app.termOptions());
+    this.setFontSize(px);
   }
 
   setFontSize(px) {

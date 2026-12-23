@@ -14,23 +14,33 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const KEEP_MS = 24 * 3600_000;
+const HOUR = 3600_000;
+const KEEP_MS = 31 * 24 * HOUR;
+const PIECE = 1 << 20;
+
+/** The periods to look at: how long, and how wide the chart's bars are. */
+const PERIODS = {
+  "5h": { spanMs: 5 * HOUR, binMs: HOUR / 6 },
+  "24h": { spanMs: 24 * HOUR, binMs: HOUR },
+  "7d": { spanMs: 7 * 24 * HOUR, binMs: 6 * HOUR },
+  "30d": { spanMs: 30 * 24 * HOUR, binMs: 24 * HOUR },
+};
 
 class Usage {
   constructor({ home = os.homedir(), now = () => Date.now() } = {}) {
     this.home = home;
     this.now = now;
-    this.files = new Map(); // path -> {offset, rest, codexTotal}
-    this.events = { claude: [], codex: [] }; // [{t, tokens}]
+    this.files = new Map(); // path -> {offset, size, codexTotal}
+    this.events = { claude: [], codex: [] }; // [{t, tokens, session}]
     this.seen = new Set(); // claude message ids
     this.limits = {}; // vendor -> {t, windows: [{label, pct, resetsAt}]}
   }
 
   // ---- scanning
-  scan() {
+  async scan() {
     const since = this.now() - KEEP_MS;
-    for (const f of this._claudeFiles(since)) this._read(f, (line) => this._claudeLine(line));
-    for (const f of this._codexFiles(since)) this._read(f, (line, st) => this._codexLine(line, st));
+    for (const f of this._claudeFiles(since)) await this._read(f, '"usage"', (line) => this._claudeLine(line, f));
+    for (const f of this._codexFiles(since)) await this._read(f, "token_count", (line, st) => this._codexLine(line, st, f));
     for (const v of Object.keys(this.events)) this.events[v] = this.events[v].filter((e) => e.t >= since);
   }
 
@@ -67,7 +77,7 @@ class Usage {
   _codexFiles(since) {
     const root = path.join(this.home, ".codex", "sessions");
     const out = [];
-    for (const back of [0, 1]) {
+    for (let back = 0; back <= KEEP_MS / (24 * HOUR); back++) {
       const d = new Date(this.now() - back * 86400_000);
       const dir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"),
         String(d.getDate()).padStart(2, "0"));
@@ -76,38 +86,49 @@ class Usage {
     return [...new Set(out)];
   }
 
-  _read(file, onLine) {
+  /** Parse what was appended to a file since last time, a piece at a time with a pause
+   * between pieces: a first look at weeks of logs mustn't freeze the terminals. */
+  async _read(file, marker, onLine) {
     let st = this.files.get(file);
-    if (!st) this.files.set(file, (st = { offset: 0, rest: "", codexTotal: null }));
-    let size;
+    if (!st) this.files.set(file, (st = { offset: 0, size: 0, codexTotal: null }));
+    let fd;
     try {
-      size = fs.statSync(file).size;
+      fd = await fs.promises.open(file, "r");
     } catch {
       return;
     }
-    if (size < st.offset) Object.assign(st, { offset: 0, rest: "", codexTotal: null }); // rewritten
-    if (size === st.offset) return;
-    const fd = fs.openSync(file, "r");
     try {
-      const buf = Buffer.alloc(size - st.offset);
-      fs.readSync(fd, buf, 0, buf.length, st.offset);
-      st.offset = size;
-      const lines = (st.rest + buf.toString("utf8")).split("\n");
-      st.rest = lines.pop(); // partial last line: finish it next scan
-      for (const line of lines) {
-        if (!line) continue;
-        try {
-          onLine(JSON.parse(line), st);
-        } catch {
-          /* not JSON */
+      const { size } = await fd.stat();
+      if (size < st.offset) Object.assign(st, { offset: 0, size: 0, codexTotal: null }); // rewritten
+      if (size === st.size) return;
+      let want = PIECE;
+      while (st.offset < size) {
+        const { bytesRead, buffer } = await fd.read(Buffer.alloc(Math.min(want, size - st.offset)), 0, null, st.offset);
+        const end = buffer.subarray(0, bytesRead).lastIndexOf(10) + 1;
+        if (!end) {
+          if (!bytesRead || st.offset + bytesRead >= size) break; // partial last line: finish it next scan
+          want *= 2; // a line longer than the piece
+          continue;
         }
+        st.offset += end;
+        want = PIECE;
+        for (const line of buffer.toString("utf8", 0, end).split("\n")) {
+          if (!line.includes(marker)) continue;
+          try {
+            onLine(JSON.parse(line), st);
+          } catch {
+            /* not JSON */
+          }
+        }
+        await new Promise((r) => setImmediate(r));
       }
+      st.size = size;
     } finally {
-      fs.closeSync(fd);
+      await fd.close();
     }
   }
 
-  _claudeLine(d) {
+  _claudeLine(d, file) {
     const u = d?.message?.usage;
     if (d?.type !== "assistant" || !u || !d.timestamp) return;
     const id = d.message.id || d.requestId;
@@ -117,10 +138,10 @@ class Usage {
     }
     const tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
     const t = Date.parse(d.timestamp);
-    if (tokens > 0 && t) this.events.claude.push({ t, tokens });
+    if (tokens > 0 && t) this.events.claude.push({ t, tokens, session: d.sessionId || file });
   }
 
-  _codexLine(d, st) {
+  _codexLine(d, st, file) {
     const p = d?.payload;
     if (d?.type !== "event_msg" || p?.type !== "token_count") return;
     const t = Date.parse(d.timestamp);
@@ -130,7 +151,7 @@ class Usage {
       const fresh = (x) => (x.input_tokens || 0) - (x.cached_input_tokens || 0) + (x.output_tokens || 0);
       const prev = st.codexTotal;
       const delta = prev ? fresh(tot) - fresh(prev) : fresh(tot);
-      if ((!prev || tot.total_tokens > prev.total_tokens) && delta > 0) this.events.codex.push({ t, tokens: delta });
+      if ((!prev || tot.total_tokens > prev.total_tokens) && delta > 0) this.events.codex.push({ t, tokens: delta, session: file });
       if (!prev || tot.total_tokens >= prev.total_tokens) st.codexTotal = tot;
     }
     const rl = p.rate_limits;
@@ -152,27 +173,35 @@ class Usage {
   }
 
   // ---- summary for the chart
-  /** Binned tokens per vendor over the last spanMs, plus totals and limits. */
-  summary({ spanMs = 5 * 3600_000, binMs = 10 * 60_000 } = {}) {
-    const end = Math.ceil(this.now() / binMs) * binMs;
+  /** Tokens per vendor over a period: binned, in total, as a share of all vendors'
+   * tokens, and in how many sessions; plus plan limits. */
+  summary(period = "5h") {
+    const { spanMs, binMs } = PERIODS[period];
+    // bars start on local clock time: a day's bar is the user's day, not UTC's
+    const tz = new Date(this.now()).getTimezoneOffset() * 60_000;
+    const end = Math.ceil((this.now() - tz) / binMs) * binMs + tz;
     const start = end - spanMs;
     const n = Math.round(spanMs / binMs);
     const vendors = {};
     for (const [v, evs] of Object.entries(this.events)) {
       const bins = new Array(n).fill(0);
+      const sessions = new Set();
       let total = 0;
       for (const e of evs) {
         if (e.t < start || e.t >= end) continue;
         bins[Math.floor((e.t - start) / binMs)] += e.tokens;
         total += e.tokens;
+        sessions.add(e.session);
       }
-      vendors[v] = { bins, total };
+      vendors[v] = { bins, total, sessions: sessions.size };
     }
     for (const [v, l] of Object.entries(this.limits)) {
-      vendors[v] = vendors[v] || { bins: new Array(n).fill(0), total: 0 };
+      vendors[v] = vendors[v] || { bins: new Array(n).fill(0), total: 0, sessions: 0 };
       vendors[v].limits = l;
     }
-    return { start, end, binMs, vendors };
+    const total = Object.values(vendors).reduce((s, v) => s + v.total, 0);
+    for (const v of Object.values(vendors)) v.share = total ? v.total / total : 0;
+    return { period, start, end, binMs, total, vendors };
   }
 }
 
@@ -202,4 +231,4 @@ function parseRateLimits(rl) {
   return out;
 }
 
-module.exports = { Usage, parseRateLimits, windowLabel };
+module.exports = { Usage, PERIODS, parseRateLimits, windowLabel };

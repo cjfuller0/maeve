@@ -11,8 +11,11 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Notifications** when an agent needs you: a ring around the pane, the bell panel, the
   Dock badge on macOS, and a system notification when Maeve isn't focused.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
-- **Usage panel** (bottom of the sidebar): tokens per vendor over the last 5 hours and plan
-  limits where available, for the agents running in Maeve.
+- **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
+  step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
+- **Usage panel** (bottom of the sidebar): how much you use Claude, Codex and other vendors
+  against each other, over 5 hours to 30 days, and plan limits where available.
+- **Settings** in the app or in one commented file, `~/.config/maeve/maeve.conf`.
 - **Session restore**: layouts, directories and Claude Code conversations come back after a
   restart (reattached if still running in the background, resumed otherwise).
 
@@ -63,6 +66,8 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | New group | ⌘⇧G | Ctrl+Shift+G |
 | Rename workspace | ⌘⇧R or double-click | Ctrl+Shift+R or double-click |
 | Toggle sidebar | ⌘⇧B | Ctrl+Shift+B |
+| Themes | ⌘⇧K | Ctrl+Shift+K |
+| Settings | ⌘, | Ctrl+Shift+, |
 | Find | ⌘F | Ctrl+Shift+F |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / V |
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
@@ -82,11 +87,45 @@ maeve clear-status KEY
 maeve set-progress 0.0-1.0 [--label L] / maeve clear-progress
 maeve log [--level info|progress|success|warning|error] [--source S] MESSAGE
 maeve clear-log
+maeve theme                               open the theme picker
+maeve theme list [--dark|--light]
+maeve theme set NAME | --dark NAME --light NAME
+maeve theme appearance system|light|dark
+maeve config                              where the settings file is, and what you changed
+maeve config edit                         open it in $EDITOR
+maeve config list | path | get KEY | set KEY VALUE | reset KEY
 ```
 
 Terminal escape sequences work too: OSC 9;4 progress, OSC 9 and OSC 777 notifications.
 
+## Settings
+
+The settings file is **`~/.config/maeve/maeve.conf`**, on both macOS and Linux. Maeve creates
+it on first start with every setting listed, explained and commented out:
+
+```
+# In pixels, 6 to 40
+font-size = 15
+```
+
+Saving the file updates Maeve straight away. The settings window (the sliders button in the
+top bar) edits the same file, keeps your comments, and shows the file's path. A mistake in
+the file is reported there and by `maeve config`, and only that line is ignored. The file can
+be a symlink into a dotfiles repository.
+
+## Themes
+
+The palette button in the top bar (or View → Themes…) opens a picker with live preview:
+Ghostty's whole collection of 800+ themes, the set cmux offers, plus Maeve's own. Those
+marked ✦ dress the window as well as the terminal: Northern Lights, Neon Sunset,
+Phosphor, Amber CRT, Glass, Paper, Firelight and Spectrum. Like cmux, the appearance can
+follow the system, with one theme for dark and one for light. To refresh the Ghostty set,
+run `node scripts/ghostty-themes.js [THEMES_DIR]`.
+
 ## Usage panel: where the numbers come from
+
+The percentages are each vendor's share of all tokens counted in the chosen period. A token
+isn't worth the same at each vendor, so read them as activity, not cost.
 
 All local, read-only:
 
@@ -105,5 +144,5 @@ MAEVE_E2E_CLAUDE_SID=<a session id with a transcript> npm run test:e2e   # + rea
 ```
 
 `MAEVE_STATE_DIR`, `MAEVE_RUNTIME_DIR` and `MAEVE_NO_LEGACY=1` run an instance with its own
-state, socket and no import of the old GTK session. `legacy/maeve-gtk` is the previous
+state, settings file, socket and no import of the old GTK session. `legacy/maeve-gtk` is the previous
 Python/GTK version, kept for reference.

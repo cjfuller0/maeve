@@ -24,6 +24,8 @@ const KEYS = {
   "jump-unread": ["Cmd+Shift+U", "Ctrl+Shift+U"],
   "notifications": ["Cmd+Shift+I", "Ctrl+Shift+I"],
   "toggle-sidebar": ["Cmd+Shift+B", "Ctrl+Shift+B"],
+  "settings": ["Cmd+,", "Ctrl+Shift+,"],
+  "themes": ["Cmd+Shift+K", "Ctrl+Shift+K"],
   "copy": ["Cmd+C", "Ctrl+Shift+C"],
   "paste": ["Cmd+V", "Ctrl+Shift+V"],
   "select-all": ["Cmd+A", "Ctrl+Shift+A"],
@@ -52,7 +54,7 @@ function buildMenu(run) {
   const template = [
     ...(IS_MAC ? [{
       label: app.name,
-      submenu: [{ role: "about" }, { type: "separator" }, { role: "services" }, { type: "separator" },
+      submenu: [{ role: "about" }, { type: "separator" }, item("Settings…", "settings"), { type: "separator" }, { role: "services" }, { type: "separator" },
         { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }],
     }] : []),
     {
@@ -78,7 +80,7 @@ function buildMenu(run) {
         item("Select All", "select-all"),
         { type: "separator" },
         item("Find…", "find"),
-        ...(IS_MAC ? [item("Clear Buffer", "clear")] : []),
+        ...(IS_MAC ? [item("Clear Buffer", "clear")] : [{ type: "separator" }, item("Settings…", "settings")]),
       ],
     },
     {
@@ -86,6 +88,7 @@ function buildMenu(run) {
       submenu: [
         item("Toggle Sidebar", "toggle-sidebar"),
         item("Notifications", "notifications"),
+        item("Themes…", "themes"),
         { type: "separator" },
         item("Bigger Text", "font-bigger"),
         item("Smaller Text", "font-smaller"),
