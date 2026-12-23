@@ -210,7 +210,7 @@ const COMMANDS = {
     const { ws } = findPane(app, m.pane);
     if (m.color && m.color !== "auto" && !readColour(m.color)) throw new Error(`"${m.color}" is not a colour (${NAMES.join(", ")}, or like #ff8800)`);
     if (m.name !== undefined) ws.name = m.name || null;
-    app.style(ws, { color: m.color, about: m.about, pinned: m.pinned, muted: m.muted });
+    app.style(ws, { color: m.color, about: m.about, pinned: m.pinned, muted: m.muted, theme: m.theme, icon: m.icon });
     if (m.group) app.placeWs(ws, { group: app.findGroup(m.group) });
     return {};
   },

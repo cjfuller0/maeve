@@ -2,12 +2,14 @@
 // Terminal and iTerm. On Linux the menu bar stays hidden (Alt shows it) and shortcuts
 // are Maeve's Ctrl+Shift ones, which leave every Ctrl key to the terminal.
 const { app, Menu } = require("electron");
-const { COMMANDS, IN_BROWSER, shortcuts } = require("../shared/keys");
+const { COMMANDS, IN_BROWSER, shortcuts, numberKeys } = require("../shared/keys");
 
 const IS_MAC = process.platform === "darwin";
 
-function buildMenu(run, own) {
-  const keys = shortcuts(IS_MAC, own);
+function buildMenu(run, settings) {
+  const keys = shortcuts(IS_MAC, settings.shortcuts);
+  const forWs = numberKeys(IS_MAC, settings["workspace-keys"]);
+  const forTab = numberKeys(IS_MAC, settings["tab-keys"]).filter((k) => !forWs.includes(k));
   const key = (cmd) => keys[cmd] || undefined;
   const used = new Set(IN_BROWSER);
   const item = (label, cmd, arg) => {
@@ -15,10 +17,12 @@ function buildMenu(run, own) {
     return { label, accelerator: key(cmd), click: () => run(cmd, arg) };
   };
   const workspaces = [];
+  const tabs = [];
   for (let i = 1; i <= 9; i++) {
+    tabs.push({ label: i === 9 ? "Last Tab" : `Tab ${i}`, accelerator: forTab[i - 1], click: () => run("select-tab", i) });
     workspaces.push({
       label: i === 9 ? "Last Workspace" : `Workspace ${i}`,
-      accelerator: IS_MAC ? `Cmd+${i}` : `Alt+${i}`,
+      accelerator: forWs[i - 1],
       click: () => run("select-workspace", i),
     });
   }
@@ -65,6 +69,7 @@ function buildMenu(run, own) {
       label: "Edit",
       submenu: [
         item("Copy", "copy"),
+        item("Copy as One Line", "copy-one-line"),
         item("Paste", "paste"),
         item("Select All", "select-all"),
         { type: "separator" },
@@ -86,6 +91,7 @@ function buildMenu(run, own) {
       submenu: [
         item("Command Palette…", "command-palette"),
         item("Toggle Sidebar", "toggle-sidebar"),
+        item("Only the Terminals", "focus-mode"),
         item("Notifications", "notifications"),
         item("Themes…", "themes"),
         { type: "separator" },
@@ -129,7 +135,9 @@ function buildMenu(run, own) {
         item("Resize Pane Down", "resize-down"),
         item("Type in Every Pane of the Tab", "broadcast"),
         { type: "separator" },
+        item("Last Used Workspace", "last-workspace"),
         ...workspaces,
+        { label: "Tabs", submenu: tabs },
         ...(IS_MAC ? [{ type: "separator" }, { role: "minimize" }, { role: "zoom" }, { role: "front" }] : []),
       ],
     },

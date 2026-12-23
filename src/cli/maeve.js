@@ -32,7 +32,7 @@ const USAGE = `usage:
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
   maeve note [PANE] [TEXT | --set TEXT]  the workspace's notes: read, add a line, or replace them
-  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin] [--mute|--unmute]
+  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--theme T] [--icon I] [--pin|--unpin] [--mute|--unmute]
   maeve open FILE[:LINE]                in the files pane, beside this terminal
   maeve layout save NAME | open NAME [--cwd DIR] | list
   maeve resume set COMMAND... | clear   what this terminal runs when it is back after a reboot
@@ -576,10 +576,10 @@ async function main(argv) {
     case "workspace": {
       // maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--pin | --unpin] [--group G]
       const own = rest[0] && !rest[0].startsWith("--") ? rest.shift() : surface;
-      const { opts, run } = beforeCommand(rest, ["name", "color", "colour", "about", "group"], ["pin", "unpin", "mute", "unmute"]);
-      if (run || !Object.keys(opts).length) throw new Error("usage: maeve workspace [PANE] [--name NAME] [--color COLOUR|auto] [--about TEXT] [--group GROUP] [--pin | --unpin] [--mute | --unmute]");
+      const { opts, run } = beforeCommand(rest, ["name", "color", "colour", "about", "group", "theme", "icon"], ["pin", "unpin", "mute", "unmute"]);
+      if (run || !Object.keys(opts).length) throw new Error("usage: maeve workspace [PANE] [--name NAME] [--color COLOUR|auto] [--about TEXT] [--group GROUP] [--theme NAME|auto] [--icon EMOJI] [--pin | --unpin] [--mute | --unmute]");
       if (!own) needSurface();
-      await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, pinned: opts.pin ? true : opts.unpin ? false : undefined, muted: opts.mute ? true : opts.unmute ? false : undefined });
+      await ask({ cmd, pane: own, name: opts.name, color: opts.color ?? opts.colour, about: opts.about, group: opts.group, theme: opts.theme, icon: opts.icon, pinned: opts.pin ? true : opts.unpin ? false : undefined, muted: opts.mute ? true : opts.unmute ? false : undefined });
       return;
     }
     case "open": {

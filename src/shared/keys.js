@@ -70,6 +70,12 @@ const COMMANDS = {
   "copy-output": ["Copy the Last Command's Output", null, null],
   "select-output": ["Select a Command's Output", null, null],
   "notes": ["Notes", "Cmd+Alt+N", "Ctrl+Alt+N"],
+  "copy-one-line": ["Copy as One Line", "Cmd+Shift+Alt+C", "Ctrl+Shift+Alt+C"],
+  "last-workspace": ["Last Used Workspace", "Ctrl+Tab", "Ctrl+Tab"],
+  "focus-mode": ["Only the Terminals", "Cmd+Shift+Alt+Enter", "Ctrl+Shift+Alt+Enter"],
+  "workspace-theme": ["Theme for This Workspace…", null, null],
+  "workspace-icon": ["Icon for This Workspace…", null, null],
+  "reveal-folder": ["Show Folder in the File Manager", null, null],
   "search-everywhere": ["Search Everywhere…", "Cmd+Shift+H", "Ctrl+Shift+H"],
   "find-next": ["Find Next", "Cmd+G", "F3"],
   "find-prev": ["Find Previous", "Cmd+Shift+Alt+G", "Shift+F3"],
@@ -152,6 +158,14 @@ function shortcuts(mac, text) {
   return out;
 }
 
+const PLACES = { "[": "BracketLeft", "]": "BracketRight", ";": "Semicolon", "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", "\\": "Backslash", "`": "Backquote", "-": "Minus", "=": "Equal" };
+
+/** The keys for workspace (or tab) 1 to 9: ["Alt+1", ...], or [] for none. */
+function numberKeys(mac, how) {
+  const mods = how === "auto" ? (mac ? "Cmd" : "Alt") : how === "none" || !how ? null : how.split("+").map((m) => MODS[m]).join("+");
+  return mods ? Array.from({ length: 9 }, (_, i) => `${mods}+${i + 1}`) : [];
+}
+
 /** Whether a keydown event is this shortcut. */
 function pressed(e, shortcut) {
   if (!shortcut) return false;
@@ -161,11 +175,13 @@ function pressed(e, shortcut) {
   if (e.ctrlKey !== want("Ctrl") || e.altKey !== want("Alt") || e.shiftKey !== want("Shift") || e.metaKey !== (want("Cmd") || want("Super"))) return false;
   const names = { Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Space: " ", Plus: "+" };
   if ((names[key] || key).toLowerCase() === e.key.toLowerCase()) return true;
-  // with Shift or Alt the key says something else: go by where it is
+  // with Shift or Alt the key says something else, and in Cyrillic, Greek or Korean always:
+  // go by where it is
+  if (PLACES[key] && e.key.length === 1 && e.key > "\x7f") return e.code === PLACES[key];
   return /^[A-Z]$/.test(key) ? e.code === `Key${key}` : /^\d$/.test(key) ? e.code === `Digit${key}` : false;
 }
 
 /** Only while a browser pane has the focus: a terminal needs those keys itself. */
 const IN_BROWSER = Object.keys(COMMANDS).filter((c) => c.startsWith("browser-"));
 
-module.exports = { optionIsAlt, COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };
+module.exports = { numberKeys, optionIsAlt, COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };

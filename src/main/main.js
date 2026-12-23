@@ -290,6 +290,9 @@ function onMessage(msg) {
 /** The theme's colours, before the renderer loads: no flash of the wrong background. */
 const savedBg = (s) => (/^#[0-9a-f]{6}$/i.test(s?.theme?.bg || "") ? s.theme.bg : "#1e2127");
 
+/** Whether windows were made to let the desktop through: that can't change later. */
+let seeThrough = false;
+
 /** A window with a part of the session. extra: beside the main one. */
 function createWindow(saved, extra = false) {
   const b = saved?.window;
@@ -305,7 +308,8 @@ function createWindow(saved, extra = false) {
     minHeight: 320,
     title: "Maeve",
     show: false,
-    backgroundColor: IS_MAC ? "#00000000" : savedBg(saved),
+    backgroundColor: IS_MAC || seeThrough ? "#00000000" : savedBg(saved),
+    ...(seeThrough ? { transparent: true } : {}),
     ...(IS_MAC
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 14 }, vibrancy: "sidebar", visualEffectState: "active" }
       : { autoHideMenuBar: true, icon: path.join(__dirname, "..", "..", "icons", "maeve.png") }),
@@ -651,7 +655,7 @@ function runCommand(cmd, arg) {
 
 /** The menu's shortcuts, and the one that works everywhere. */
 function applyKeys() {
-  Menu.setApplicationMenu(buildMenu(runCommand, settings.values.shortcuts));
+  Menu.setApplicationMenu(buildMenu(runCommand, settings.values));
   globalShortcut.unregisterAll();
   const everywhere = settings.values["global-shortcut"];
   try {
@@ -698,7 +702,7 @@ function reloadSettings() {
   const next = settingsFile.load(SETTINGS_FILE);
   if (same(next, settings)) return;
   const usageChanged = next.values["usage-period"] !== settings.values["usage-period"];
-  const keysChanged = ["shortcuts", "global-shortcut"].some((k) => next.values[k] !== settings.values[k]);
+  const keysChanged = ["shortcuts", "global-shortcut", "workspace-keys", "tab-keys"].some((k) => next.values[k] !== settings.values[k]);
   const styleChanged = ["window-style", "dropdown-height"].some((k) => next.values[k] !== settings.values[k]);
   settings = next;
   if (keysChanged) applyKeys();
@@ -761,13 +765,13 @@ function wireIpc() {
     if (started || e.sender !== win?.webContents) {
       // another window: what it was made with
       const data = wins.get(e.sender.id)?.data;
-      return data?.groups ? session.withRestoreCommands(data) : null;
+      return data?.groups ? session.withRestoreCommands(data, { agents: settings.values["resume-agents"] }) : null;
     }
     started = true;
-    const data = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
+    const data = settings.values["restore-session"] ? session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY }) : null;
     // terminals still running that no saved workspace claims (a crash before the save)
     const lost = session.unclaimed(data, ptys.adopted());
-    return data || lost.length ? session.withRestoreCommands(session.withRecovered(data, lost)) : null;
+    return data || lost.length ? session.withRestoreCommands(session.withRecovered(data, lost), { agents: settings.values["resume-agents"] }) : null;
   });
   ipcMain.on("sock:reply", (_e, n, result) => {
     asked.get(n)?.(result);
@@ -938,6 +942,10 @@ function wireIpc() {
     reloadSettings();
     return { ...settingsState(), error };
   });
+  ipcMain.on("files:reveal", (_e, file) => {
+    const f = path.resolve(String(file).replace(/^~(?=\/|$)/, HOME));
+    if (fs.existsSync(f)) eshell.showItemInFolder(f);
+  });
   ipcMain.on("settings:reveal", () => eshell.showItemInFolder(SETTINGS_FILE));
   ipcMain.on("theme:appearance", (_e, mode) => {
     if (["system", "light", "dark"].includes(mode) && nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
@@ -1004,10 +1012,11 @@ if (RELAUNCHING) {
     wireIpc();
     const saved = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
     startSettings(saved);
+    seeThrough = settings.values["background-opacity"] < 100;
     applyKeys();
     await ptys.start().catch((e) => console.error("maeve: terminals:", e.message));
     createWindow(saved);
-    for (const w of saved?.windows || []) createWindow(w, true);
+    for (const w of (settings.values["restore-session"] && saved?.windows) || []) createWindow(w, true);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);
     setInterval(() => sendSystem().catch((e) => console.error("maeve: system monitor:", e.message)), 2000);

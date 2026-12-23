@@ -107,7 +107,7 @@ export class FilesPane {
         const path = join(dir, e.name);
         rows.push(el(`div.fl-row${path === this.file ? ".on" : ""}`, {
           role: "treeitem", title: path, style: { paddingLeft: `${8 + depth * 13}px` },
-          on: { click: () => (e.dir ? this.toggle(path) : this.show(path)) },
+          on: { click: () => (e.dir ? this.toggle(path) : this.show(path)), contextmenu: (ev) => { ev.preventDefault(); this.app.fileMenu(path, this.ws); } },
         }, el("span.chev", { text: e.dir ? (this.open.has(path) ? "▾" : "▸") : "" }), el("span", { text: e.name })));
         if (e.dir && this.open.has(path)) await walk(path, depth + 1);
       }

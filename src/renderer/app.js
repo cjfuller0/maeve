@@ -7,12 +7,13 @@ import { UsagePanel } from "./usage.js";
 import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
-import { shortcuts, readKeyList, pressed, IN_BROWSER } from "../shared/keys.js";
+import { shortcuts, readKeyList, pressed, numberKeys, IN_BROWSER } from "../shared/keys.js";
 import { readHighlights } from "../shared/highlights.js";
-import { NAMES as COLOURS, readColour, readFolderColours } from "../shared/colours.js";
+import { oneLine } from "../shared/text.js";
+import { NAMES as COLOURS, readColour, readFolderColours, readStatusColours, statusColour } from "../shared/colours.js";
 import { sameQuestion } from "../shared/question.js";
 import { decide } from "../shared/claude-session.js";
-import { addThemes, getTheme, findTheme, readThemes, withMatch } from "./themes.js";
+import { addThemes, listThemes, getTheme, findTheme, readThemes, withMatch } from "./themes.js";
 import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
 import { answer } from "./control.js";
@@ -46,11 +47,18 @@ const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed
 function savedWs(ws) {
   const d = {
     name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
-    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}),
+    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}), ...(ws.muted ? { muted: true } : {}), ...(ws.notes ? { notes: ws.notes } : {}), ...(ws.theme ? { theme: ws.theme } : {}), ...(ws.icon ? { icon: ws.icon } : {}),
   };
   if (ws.children.length) d.children = ws.children.map(savedWs);
   if (ws.collapsed) d.collapsed = true;
   return d;
+}
+
+/** An emoji, or up to two characters. */
+function readIcon(text) {
+  const all = [...new Intl.Segmenter().segment(String(text || "").trim())].map((s) => s.segment);
+  if (!all.length || all[0] === "auto") return null;
+  return /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(all[0]) ? all[0] : all.slice(0, 2).join("");
 }
 
 class App {
@@ -148,6 +156,16 @@ class App {
     this.$preview = el("div.preview");
     document.body.append(this.$sidebar, this.$resizer, el("div.main", this.$top, this.$stack, this.$foot = el("div.foot", { hidden: true })), this.$notes, this.$preview);
 
+    this.$stack.addEventListener("wheel", (e) => this.swiped(e), { passive: true });
+    // the menu's shortcuts go by the letter: on a Cyrillic or Korean keyboard there is none
+    window.addEventListener("keydown", (e) => {
+      if (e.key.length !== 1 || e.key <= "\x7f") return;
+      const hit = [...this.keyOf].find(([, key]) => pressed(e, key));
+      if (!hit || (hit[0] !== "copy" && this.cur?.focused?.fullScreen && this.passKeys.some((k) => pressed(e, k)))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.command(hit[0]);
+    }, true);
     this.$list.addEventListener("scroll", () => this.drawMinis(), { passive: true });
     this.$list.addEventListener("mouseleave", () => this.hidePreview());
     this.$list.addEventListener("dragover", (e) => {
@@ -319,13 +337,14 @@ class App {
       const load = (wd, parent) => {
         let ws = null;
         try {
-          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh }), g, { parent });
+          ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh, theme: findTheme(wd.theme) }), g, { parent });
           got.push(ws);
           ws.collapsed = !!wd.collapsed;
           ws.color = readColour(wd.color);
           ws.about = String(wd.about || "");
           ws.pinned = !!wd.pinned;
           ws.muted = !!wd.muted;
+          ws.icon = readIcon(wd.icon);
           ws.notes = String(wd.notes || "");
           ws.panes.find((p) => p.kind === "notes")?.show();
         } catch (e) {
@@ -484,6 +503,7 @@ class App {
     if (ws.group.collapsed) ws.group.collapsed = false;
     for (let p = ws.parent; p; p = p.parent) p.collapsed = false;
     const prev = this.cur;
+    if (prev && prev !== ws) this.before = prev;
     this.cur = ws;
     for (const w of this.allWs()) w.el.classList.toggle("current", w === ws);
     this.mountWs(ws);
@@ -619,6 +639,8 @@ class App {
       { id: "new", label: "New Workspace Here" },
       { id: "child", label: "New Child Workspace" },
       { label: "Colour", submenu: [{ id: "color:", label: `${ws.color ? "" : "✓ "}Automatic` }, ...COLOURS.map((c) => ({ id: `color:${c}`, label: (c === ws.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) }))] },
+      { id: "icon", label: "Icon…" },
+      { id: "theme", label: "Theme…" },
       { id: "about", label: ws.about ? "Change Description…" : "Add Description…" },
       { id: "pin", label: ws.pinned ? "Unpin" : "Pin to the Top" },
       { id: "mute", label: ws.muted ? "Unmute Notifications" : "Mute Notifications" },
@@ -652,6 +674,8 @@ class App {
     const id = await api.popupMenu(items);
     if (!id) return;
     if (id === "rename") this.startRename({ ws });
+    else if (id === "icon") this.askIcon(ws);
+    else if (id === "theme") this.askTheme(ws);
     else if (id === "new") { this.select(ws); this.newWorkspace(); }
     else if (id === "child") this.newWorkspace({ parent: ws });
     else if (id === "archive") return this.archive(ws);
@@ -673,11 +697,18 @@ class App {
     else if (id === "send") this.continueOnServer(ws);
     else if (id === "back") this.bringBack(ws);
     else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
-    else if (id === "close") ws.close();
+    else if (id === "close") this.closeWs(ws);
   }
 
   /** Change a workspace's colour, description, pin, or whether it is muted. */
-  style(ws, { color, about, pinned, muted }) {
+  style(ws, { color, about, pinned, muted, theme, icon }) {
+    if (theme !== undefined) {
+      const name = !theme || theme === "auto" ? null : findTheme(theme);
+      if (theme && theme !== "auto" && !name) throw new Error(`no theme is called "${theme}" (see: maeve theme list)`);
+      ws.theme = name;
+      for (const p of ws.panes) p.setTheme?.();
+    }
+    if (icon !== undefined) ws.icon = readIcon(icon);
     if (muted !== undefined) {
       ws.muted = muted;
       if (muted) ws.panes.forEach((p) => this.markRead(p));
@@ -787,6 +818,7 @@ class App {
 
   onPaneFocus(p) {
     p.ws.focused = p;
+    p.ws.grow(p);
     if (this.cur !== p.ws) this.select(p.ws);
     this.markRead(p);
   }
@@ -795,6 +827,43 @@ class App {
     p.ws.focused = p;
     this.select(p.ws);
     requestAnimationFrame(() => p.focus());
+  }
+
+  async askIcon(ws) {
+    const text = await ask({ title: "Icon", text: `An emoji or letter before ${ws.displayName()} in the sidebar`, value: ws.icon || "", input: true, empty: true, ok: "Save" });
+    if (text != null) this.style(ws, { icon: text });
+  }
+
+  async askTheme(ws) {
+    for (let value = ws.theme || ""; ;) {
+      value = await ask({ title: "Theme", text: `For the terminals in ${ws.displayName()}. Leave it empty for the same as everywhere.`, value, input: true, empty: true, suggest: listThemes().map((t) => t.name), ok: "Use" });
+      if (value == null) return;
+      if (!value.trim() || findTheme(value.trim())) return this.style(ws, { theme: value.trim() });
+    }
+  }
+
+  async fileMenu(path, ws) {
+    const id = await api.popupMenu([{ id: "open", label: "Open" }, ...(ws.ssh ? [] : [{ id: "reveal", label: "Show in the File Manager" }]), { id: "path", label: "Copy Its Path" }]);
+    if (id === "open") this.openPath(path, 0, ws);
+    else if (id === "reveal") api.reveal(path);
+    else if (id === "path") navigator.clipboard.writeText(path);
+  }
+
+  /** Two fingers sideways on a touchpad: one step for each swipe. */
+  swiped(e) {
+    const what = this.settings.swipe;
+    if (what === "off" || e.shiftKey || e.ctrlKey || Math.abs(e.deltaX) < 2 * Math.abs(e.deltaY)) return;
+    for (let n = e.target; n && n !== document.body; n = n.parentElement) if (n.scrollWidth > n.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(n).overflowX)) return;
+    const now = Date.now();
+    if (now - (this.swipeAt || 0) > 250) Object.assign(this, { swipeSum: 0, swipeDone: false });
+    this.swipeAt = now;
+    if (this.swipeDone) return;
+    this.swipeSum += e.deltaX;
+    if (Math.abs(this.swipeSum) < 120) return;
+    this.swipeDone = true;
+    const d = Math.sign(this.swipeSum);
+    if (what === "workspaces") this.step(d);
+    else if (this.cur?.tabs.length > 1) this.command(d > 0 ? "next-tab" : "prev-tab");
   }
 
   jumpToUnread() {
@@ -1013,7 +1082,7 @@ class App {
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
       "close-pane": () => p?.hangup(),
-      "close-workspace": () => ws?.close(),
+      "close-workspace": () => ws && this.closeWs(ws),
       "reopen-closed": () => this.reopen(),
       "zoom-pane": () => p && ws.zoom(p),
       "pane-to-tab": () => p && ws.movePane(p),
@@ -1054,6 +1123,19 @@ class App {
       "toggle-sidebar": () => this.toggleSidebar(),
       "settings": () => (this.settingsPanel.isOpen ? this.settingsPanel.close() : this.settingsPanel.open()),
       "themes": () => (this.picker.isOpen ? this.picker.close(true) : this.picker.open()),
+      "copy-one-line": () => {
+        const s = p?.term?.getSelection();
+        if (s) navigator.clipboard.writeText(oneLine(s, p.term.cols));
+      },
+      "last-workspace": () => this.allWs().includes(this.before) && this.select(this.before),
+      "select-tab": () => { const t = arg === 9 ? ws?.tabs.at(-1) : ws?.tabs[arg - 1]; if (t) ws.showTab(t); },
+      "focus-mode": () => {
+        document.body.classList.toggle("focus-mode");
+        for (const x of ws?.panes || []) x.refit();
+      },
+      "workspace-theme": () => ws && this.askTheme(ws),
+      "workspace-icon": () => ws && this.askIcon(ws),
+      "reveal-folder": () => ws && !ws.ssh && p && api.reveal(p.cwd()),
       "copy": () => {
         if (p?.kind === "browser" && document.activeElement === p.view) return p.view.copy();
         const s = p?.term?.getSelection();
@@ -1146,10 +1228,23 @@ class App {
     document.body.classList.toggle("side-flat", this.flat);
     this.passKeys = readKeyList(s["full-screen-keys"]).list || [];
     this.folderRules = readFolderColours(s["folder-colours"]).rules || [];
+    this.statusColours = readStatusColours(s["status-colours"]).map || {};
+    document.body.classList.toggle("no-top", !s["show-top-bar"]);
+    const css = document.documentElement.style;
+    for (const [name, value] of [["--divider", s["divider-colour"] && resolveColor(s["divider-colour"])], ["--divider-w", `${s["divider-width"]}px`], ["--chosen", s["selected-colour"] && resolveColor(s["selected-colour"])]]) {
+      if (value) css.setProperty(name, value);
+      else css.removeProperty(name);
+    }
+    this.seeThrough = s["background-opacity"] < 100;
+    document.body.classList.toggle("see-through", this.seeThrough);
+    css.setProperty("--opacity", `${s["background-opacity"]}%`);
     document.documentElement.style.setProperty("--side-zoom", s["sidebar-text-size"] / 100);
     const keys = shortcuts(this.env.platform === "darwin", s.shortcuts);
     this.browserKeys = IN_BROWSER.map((c) => [c, keys[c]]);
     this.keys = Object.entries(keys).filter(([c, key]) => key && !IN_BROWSER.includes(c)).map(([, key]) => key);
+    const mac = this.env.platform === "darwin";
+    this.keys.push(...numberKeys(mac, s["workspace-keys"]), ...numberKeys(mac, s["tab-keys"]));
+    this.keyOf = new Map(Object.entries(keys).filter(([c, key]) => key && !IN_BROWSER.includes(c)));
   }
 
   /** The sidebar is a row along the top or bottom. */
@@ -1171,6 +1266,7 @@ class App {
     this.font = this.fontFromSettings();
     const px = Math.round(this.font.size * this.fontScale * 10) / 10;
     for (const p of this.panesById.values()) p.applySettings(px);
+    if (old["background-opacity"] !== this.settings["background-opacity"]) for (const p of this.panesById.values()) p.setTheme?.();
     if (["theme", "match-system", "dark-theme", "light-theme"].some((k) => old[k] !== this.settings[k])) {
       this.themeCfg = readThemes(this.settings).cfg;
       this.applyTheme();
@@ -1251,9 +1347,9 @@ class App {
     document.body.classList.toggle("light", !t.dark);
     if (t.fx) document.body.dataset.fx = t.fx;
     else delete document.body.dataset.fx;
-    for (const p of this.panesById.values()) if (p.term) p.setTheme(t);
+    for (const p of this.panesById.values()) if (p.term && !p.ws.theme) p.setTheme();
     this.system.draw(); // its colours are read from the theme
-    api.setWindowBg(t.vars["--bg"]);
+    if (!this.seeThrough) api.setWindowBg(t.vars["--bg"]);
   }
 
   setFontScale(s) {
@@ -1263,11 +1359,17 @@ class App {
     this.saveSoon();
   }
 
-  /** A click is easily a slip: ask first if an agent is in the middle of something. */
-  async closeByMouse(ws) {
+  /** Close a workspace, asking first as the confirm-close setting says. */
+  async closeWs(ws) {
     this.hidePreview();
+    if (this.closing === ws) return;
+    const how = this.settings["confirm-close"];
     const busy = ws.panes.find((p) => p.vendors.length && paneState(p) !== "idle");
-    if (busy && !await ask({ title: `Close ${ws.displayName()}?`, text: `${this.agentName(busy)} is in the middle of something there, and would be stopped.`, ok: "Close" })) return;
+    this.closing = ws;
+    const go = how === "never" || (!busy && how !== "always")
+      || await ask({ title: `Close ${ws.displayName()}?`, text: busy ? `${this.agentName(busy)} is in the middle of something there, and would be stopped.` : "What runs in it ends.", ok: "Close" });
+    this.closing = null;
+    if (!go) return;
     if (this.allWs().includes(ws)) ws.close();
   }
 
@@ -1763,7 +1865,7 @@ class App {
     const pills = statuses.map(({ pane, key, st }) => {
       const v = pane.vendors.includes(key) ? key : null;
       if (v) pillFor.add(v);
-      const color = resolveColor(st.color);
+      const color = resolveColor(statusColour(this.statusColours, st.value) || st.color);
       // while it works, the agent's own word for it instead of "Running"
       const value = v && st.icon === "spinner" && pane.activityWord ? pane.activityWord : st.value;
       return el("span.pill", {
@@ -1774,13 +1876,14 @@ class App {
       st.icon === "spinner" ? el("span.spinner") : st.icon && st.icon.length <= 2 ? el("span", { text: st.icon }) : null,
       el("span", { text: value }));
     });
+    const working = resolveColor(this.statusColours.running) || "#98c379";
     for (const v of vendors) {
       if (pillFor.has(v)) continue;
       // agents without hooks (Codex, Gemini, ...): their spinner word shows they're working
       const word = ws.panes.find((p) => p.vendors.includes(v) && p.activityWord)?.activityWord;
       const label = (v === "other" && ws.panes.find((p) => p.other)?.other) || VENDORS[v]?.label || v;
       pills.unshift(word
-        ? el("span.pill", { title: `${label}: ${word}`, style: { color: "#98c379", background: "#98c37929" } },
+        ? el("span.pill", { title: `${label}: ${word}`, style: { color: working, background: `${working}29` } },
           vendorIcon(v, 11), el("span.spinner"), el("span", { text: word }))
         : el("span.pill.plain", { title: `${label} running` }, vendorIcon(v, 11), el("span", { text: label })));
     }
@@ -1837,19 +1940,20 @@ class App {
         mouseenter: () => this.schedulePreview(ws, row),
         mouseleave: () => this.hidePreview(),
         mousedown: (e) => { if (e.button === 1) e.preventDefault(); }, // no autoscroll
-        auxclick: (e) => { if (e.button === 1 && !editing) this.closeByMouse(ws); },
+        auxclick: (e) => { if (e.button === 1 && !editing) this.closeWs(ws); },
       },
     },
     el("div.ws-top",
       editing ? null : el("button.ws-close", {
         text: "✕", title: "Close workspace (or middle-click it)", "aria-label": `Close ${ws.displayName()}`, tabindex: "-1",
-        on: { click: (e) => { e.stopPropagation(); this.closeByMouse(ws); }, dblclick: (e) => e.stopPropagation() },
+        on: { click: (e) => { e.stopPropagation(); this.closeWs(ws); }, dblclick: (e) => e.stopPropagation() },
       }),
       ws.children.length ? el("span.twisty", {
         title: ws.collapsed ? "Expand" : "Collapse",
         text: ws.collapsed ? "▸" : "▾",
         on: { click: (e) => { e.stopPropagation(); this.toggleSubtree(ws); }, dblclick: (e) => e.stopPropagation() },
       }) : null,
+      ws.icon && !editing ? el("span.ws-icon", { text: ws.icon }) : null,
       editing ? this.renameInput(ws.name || ws.displayName()) : el("span.ws-title", { text: ws.displayName() }),
       hidden.length ? el("span.ws-folded", {
         title: hidden.map((c) => c.displayName()).join("\n"),

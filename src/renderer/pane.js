@@ -14,6 +14,8 @@ import { agentActivity } from "../shared/activity.js";
 import { readQuestion } from "../shared/question.js";
 import { Marks } from "../shared/marks.js";
 import { matches } from "../shared/highlights.js";
+import { getTheme } from "./themes.js";
+import { oneLine } from "../shared/text.js";
 import { ImageAddon } from "@xterm/addon-image";
 
 const api = window.maeve;
@@ -50,12 +52,18 @@ export class Pane {
     this.host = el("div.term");
     this.el.append(this.host);
     acceptDrops(this, app);
+    this.host.addEventListener("contextmenu", (e) => {
+      // a program that takes the mouse gets it, unless Shift is held
+      if (this.term.modes.mouseTrackingMode !== "none" && !e.shiftKey) return;
+      e.preventDefault();
+      this.menu();
+    });
 
     const mac = app.env.platform === "darwin";
     this.term = new Terminal({
       ...app.termOptions(),
       fontSize: Math.round(app.font.size * app.fontScale * 10) / 10,
-      theme: app.theme.term,
+      theme: this.theme.term,
       allowTransparency: true, // themes whose wallpaper shows through the terminal
       allowProposedApi: true,
       macOptionIsMeta: true,
@@ -63,7 +71,8 @@ export class Pane {
       drawBoldTextInBrightColors: false,
       smoothScrollDuration: 0,
     });
-    this.dark = app.theme.dark;
+    this.dark = this.theme.dark;
+    this.setTheme();
     this.fit = new FitAddon();
     this.search = new SearchAddon();
     this.term.loadAddon(this.fit);
@@ -316,12 +325,39 @@ export class Pane {
           links.push({
             text: m[0], range: { start: { x, y }, end: { x: x + m[0].length - 1, y } },
             activate: (e) => (this.app.env.platform === "darwin" ? e.metaKey : e.ctrlKey) && this.app.openPath(r.ok, +m[2] || 0, this.ws),
-            hover: () => (this.host.title = `${this.app.env.platform === "darwin" ? "Cmd" : "Ctrl"}+click to open the file`), leave: () => (this.host.title = ""),
+            hover: () => ((this.over = r.ok), this.host.title = `${this.app.env.platform === "darwin" ? "Cmd" : "Ctrl"}+click to open the file`), leave: () => { this.over = null; this.host.title = ""; },
           });
         }
         done(links.length ? links : undefined);
       },
     });
+  }
+
+  async menu() {
+    const { app, ws, over } = this;
+    const picked = this.term.getSelection();
+    const id = await api.popupMenu([
+      { id: "copy", label: "Copy", enabled: !!picked },
+      { id: "copy-one-line", label: "Copy as One Line", enabled: picked.includes("\n") },
+      { id: "paste", label: "Paste" },
+      ...(over ? [null, { id: "file", label: `Open ${over.split("/").pop()}` }, ...(ws.ssh ? [] : [{ id: "reveal", label: "Show in the File Manager" }]), { id: "path", label: "Copy Its Path" }] : []),
+      null,
+      { id: "split-right", label: "Split Right" },
+      { id: "split-down", label: "Split Down" },
+      { id: "zoom-pane", label: "Zoom" },
+      null,
+      { id: "copy-output", label: "Copy the Last Command's Output", enabled: !!this.marks.last() },
+      { id: "clear", label: "Clear" },
+      { id: "close-pane", label: "Close Pane" },
+    ]);
+    if (!id) return;
+    if (id === "file") app.openPath(over, 0, ws);
+    else if (id === "reveal") api.reveal(over);
+    else if (id === "path") navigator.clipboard.writeText(over);
+    else {
+      ws.focused = this;
+      app.command(id);
+    }
   }
 
   /** Whether a full-screen program (vim, less, htop) is in it. */
@@ -369,12 +405,21 @@ export class Pane {
   }
 
   sayScheme() {
-    if (!this.replaying) api.write(this.id, `\x1b[?997;${this.app.theme.dark ? 1 : 2}n`);
+    if (!this.replaying) api.write(this.id, `\x1b[?997;${this.theme.dark ? 1 : 2}n`);
   }
 
-  setTheme(theme) {
+  /** Its workspace's own theme, or the window's. */
+  get theme() {
+    return this.ws.theme ? getTheme(this.ws.theme) : this.app.theme;
+  }
+
+  setTheme(theme = this.theme) {
     const was = this.dark;
-    this.term.options.theme = theme.term;
+    const own = !!this.ws.theme;
+    const through = this.app.seeThrough && !own && !theme.fx;
+    this.term.options.theme = through ? { ...theme.term, background: "rgba(0, 0, 0, 0)" } : theme.term;
+    this.el.style.background = own ? theme.vars["--bg"] : "";
+    this.el.style.color = own ? theme.vars["--fg"] : "";
     this.dark = theme.dark;
     if (this.wantsScheme && was !== theme.dark) this.sayScheme();
   }

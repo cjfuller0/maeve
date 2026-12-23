@@ -3,7 +3,7 @@
 // setting from the app edits only that line, so comments and order survive.
 
 const { readShortcut, readShortcuts, readKeyList } = require("./keys");
-const { readFolderColours } = require("./colours");
+const { readFolderColours, readStatusColours, readOneColour } = require("./colours");
 const { readHighlights } = require("./highlights");
 
 const VENDOR_IDS = ["claude", "codex", "cursor", "gemini", "copilot", "other"];
@@ -17,6 +17,10 @@ const SETTINGS = [
   { key: "dark-theme", type: "theme", kind: "dark", default: "Maeve Dark", label: "Dark theme", help: "With match-system, used while the system is dark", when: { "match-system": true } },
   { key: "light-theme", type: "theme", kind: "light", default: "Maeve Light", label: "Light theme", help: "With match-system, used while the system is light", when: { "match-system": true } },
 
+  { key: "background-opacity", type: "number", default: 100, min: 20, max: 100, step: 5, whole: true, label: "Background opacity", help: "In percent: below 100 the desktop shows through. Leaving 100, or going back, needs a restart of Maeve" },
+  { key: "divider-colour", type: "text", default: null, valid: readOneColour, label: "Lines between panes", help: "A colour, e.g. blue or #ff8800" },
+  { key: "divider-width", type: "number", default: 1, min: 1, max: 10, step: 1, whole: true, label: "Their width", help: "In pixels, 1 to 10" },
+
   { section: "Text" },
   { key: "font-family", type: "text", default: null, label: "Font", help: "An installed monospace font, e.g. JetBrains Mono" },
   { key: "font-size", type: "number", default: null, min: 6, max: 40, step: 1, label: "Font size", help: "In pixels, 6 to 40" },
@@ -27,6 +31,9 @@ const SETTINGS = [
   { section: "Terminal" },
   { key: "shell", type: "text", default: null, label: "Shell", help: "Full path, e.g. /usr/bin/fish. For new terminals; auto is your login shell" },
   { key: "keep-running", type: "bool", default: true, label: "Keep running after quitting", help: "Programs carry on when Maeve quits or updates, and are back when it opens" },
+  { key: "restore-session", type: "bool", default: true, label: "Bring back workspaces", help: "Off: Maeve opens with an empty one, besides what is still running" },
+  { key: "resume-agents", type: "bool", default: true, label: "Resume agents", help: "Go on with their conversations after a restart. Off: a plain shell in the same folder" },
+  { key: "confirm-close", type: "choice", options: ["working", "always", "never"], default: "working", label: "Ask before closing a workspace", help: "working: while an agent there is in the middle of something" },
   { key: "restore-text", type: "bool", default: true, label: "Bring back text after a restart", help: "Keep what terminals showed in a file only you can read, for when the computer restarts" },
   { key: "sleep-agents-after", type: "number", default: null, min: 1, max: 10080, step: 5, whole: true, label: "Put idle agents to sleep", help: "After this many minutes unseen: Claude ends to free its memory, and goes on when you come back. auto: never" },
   { key: "scrollback", type: "number", default: 20000, min: 0, max: 1000000, step: 1000, whole: true, label: "Scrollback", help: "Lines kept per terminal" },
@@ -43,7 +50,13 @@ const SETTINGS = [
   { key: "highlights", type: "text", default: null, valid: readHighlights, label: "Highlight", help: "Words or /patterns/ in terminals, e.g. error: red, /took \\d+ms/: yellow" },
   { key: "inline-images", type: "bool", default: true, label: "Pictures in terminals", help: "Show those that programs send (Sixel and iTerm2's way)" },
 
+  { key: "even-splits", type: "bool", default: false, label: "Even splits", help: "Give panes in a row the same size when one opens or closes" },
+  { key: "grow-focused", type: "number", default: null, min: 50, max: 90, step: 5, whole: true, label: "Grow the focused pane", help: "To this percentage of its tab. auto: never" },
+  { key: "swipe", type: "choice", options: ["tabs", "workspaces", "off"], default: "tabs", label: "Swipe sideways", help: "With two fingers on a touchpad: to the next tab or workspace" },
+
   { section: "Keyboard" },
+  { key: "workspace-keys", type: "choice", options: ["auto", "alt", "ctrl", "cmd", "ctrl+shift", "ctrl+alt", "none"], default: "auto", label: "Workspace 1 to 9 with", help: "auto: Alt, or Cmd on a Mac. Ctrl takes those keys from programs" },
+  { key: "tab-keys", type: "choice", options: ["none", "alt", "ctrl", "cmd", "ctrl+shift", "ctrl+alt"], default: "none", label: "Tab 1 to 9 with", help: "Not the same as for workspaces" },
   { key: "option-key", type: "choice", options: ["alt", "left-alt", "right-alt", "text"], default: "alt", label: "Option key (Mac)", help: "alt: for programs, as Alt. text: for characters such as @ and ~. left-alt, right-alt: only that one is Alt" },
   { key: "shortcuts", type: "text", default: null, valid: readShortcuts, label: "Shortcuts", help: "Your own, e.g. split-right: Ctrl+Alt+S, find: none. The names: maeve config keys" },
   { key: "global-shortcut", type: "text", default: null, valid: readShortcut, label: "Show or hide Maeve", help: "Works from any app, e.g. F12. On Wayland, set your desktop to run: maeve toggle" },
@@ -51,6 +64,7 @@ const SETTINGS = [
   { key: "full-screen-keys", type: "text", default: null, valid: readKeyList, label: "Keys for full-screen programs", help: "Shortcuts that vim and the like get instead of Maeve, e.g. Ctrl+PageUp, Ctrl+PageDown" },
 
   { section: "Window" },
+  { key: "show-top-bar", type: "bool", default: true, label: "Top bar", help: "The title and buttons above the terminals. Without the bar, the command palette has them all" },
   { key: "window-style", type: "choice", options: ["normal", "dropdown"], default: "normal", label: "Style", help: "dropdown: along the top of the screen, above other windows, for the show or hide shortcut" },
   { key: "dropdown-height", type: "number", default: 50, min: 20, max: 100, step: 5, label: "Dropdown height", help: "In percent of the screen", when: { "window-style": "dropdown" } },
   { key: "dropdown-hides", type: "bool", default: true, label: "Hide when you leave it", help: "Clicking another window hides the dropdown", when: { "window-style": "dropdown" } },
@@ -61,6 +75,8 @@ const SETTINGS = [
   { section: "Sidebar" },
   { key: "sidebar-position", type: "choice", options: ["left", "right", "top", "bottom"], default: "left", label: "Side", help: "Which side of the window it is on. At the top or bottom, workspaces are in a row" },
   { key: "sidebar-text-size", type: "number", default: 100, min: 70, max: 200, step: 5, label: "Text size", help: "In percent, 70 to 200" },
+  { key: "status-colours", type: "text", default: null, valid: readStatusColours, label: "Status colours", help: "e.g. running: blue, needs-input: #ff8800, ready: gray" },
+  { key: "selected-colour", type: "text", default: null, valid: readOneColour, label: "Current workspace", help: "The colour it is marked with" },
   { key: "folder-colours", type: "text", default: null, valid: readFolderColours, label: "Colours by folder", help: "For workspaces there, e.g. ~/work: blue, ~/code/maeve: #ff8800" },
   { key: "show-git", type: "bool", default: true, label: "Branch and pull request", help: "Show them on each workspace" },
   { key: "show-ci", type: "bool", default: true, label: "CI status", help: "Look up GitHub Actions with the gh command" },

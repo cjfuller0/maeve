@@ -13,8 +13,9 @@ import { folderColour, readColour } from "../shared/colours.js";
 const AGENTS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
 
 export class Workspace {
-  constructor(app, { layout, cwd, name, run, url, ssh } = {}) {
+  constructor(app, { layout, cwd, name, run, url, ssh, theme } = {}) {
     this.app = app;
+    this.theme = theme || null; // for its terminals, over the window's
     this.ssh = ssh || null; // the host its terminals and pages are on, if not this one
     this.id = newId();
     this.group = null;
@@ -23,6 +24,7 @@ export class Workspace {
     this.children = [];
     this.collapsed = false;
     this.name = name || null;
+    this.icon = null;
     this.color = null; // its own, over its folder's and its group's
     this.about = ""; // a line of the user's about it
     this.pinned = false; // kept at the top of its group
@@ -287,10 +289,10 @@ export class Workspace {
     this.panes.push(fresh);
     this.app.registerPane(fresh);
     this._insert(p, { pane: fresh }, dir);
+    this.even();
     fresh.attach();
     requestAnimationFrame(() => {
-      p.refit();
-      fresh.refit();
+      panesIn(this.root).forEach((x) => x.refit());
       if (focus) fresh.focus();
     });
     this.app.refreshSoon();
@@ -345,6 +347,7 @@ export class Workspace {
     p.dispose();
     if (p.term) window.maeve.forgetScreen(p.id);
     if (was === "workspace") return this.app.removeWorkspace(this);
+    this.even();
     this.app.refreshSoon();
     this.app.saveSoon();
   }
@@ -418,6 +421,31 @@ export class Workspace {
   }
 
   /** Give a pane a share (0 to 1) of the split it is in. */
+  /** The even-splits setting: panes side by side (or above each other) get the same size. */
+  even() {
+    if (!this.app.settings["even-splits"] || !this.root) return;
+    const count = (n, dir) => (n.split === dir ? count(n.a, dir) + count(n.b, dir) : 1);
+    const walk = (n) => {
+      if (!n.split) return;
+      const a = count(n.a, n.split);
+      n.ratio = clamp(a / (a + count(n.b, n.split)));
+      applyRatio(n);
+      walk(n.a);
+      walk(n.b);
+    };
+    walk(this.root);
+    requestAnimationFrame(() => panesIn(this.root).forEach((x) => x.refit()));
+  }
+
+  /** The grow-focused setting: this pane gets most of its tab. */
+  grow(p) {
+    const share = this.app.settings["grow-focused"] / 100;
+    if (!share || this.zoomed || panesIn(this.root).length < 2 || this.grown === p) return;
+    this.grown = p;
+    this.setShare(p, share, share);
+    requestAnimationFrame(() => panesIn(this.root).forEach((x) => x.refit()));
+  }
+
   setShare(p, width, height) {
     for (const [want, share] of [["h", width], ["v", height]]) {
       if (!share) continue;
