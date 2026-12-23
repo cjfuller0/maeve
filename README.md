@@ -9,14 +9,25 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Nothing stops when Maeve does**: terminals live in a small background process, so agents
   carry on when you quit, update or crash Maeve, and are back when it opens. (*Quit and Stop
   Everything* ends them; so does turning off `keep-running`.)
+- **Windows**: as many as you like. A workspace moves to another one with its programs
+  running, and closing a window hands its workspaces to the next.
 - **SSH workspaces**: terminals on a server keep running when the connection drops, and catch
   up when it returns. Pages open there see the server's `localhost`, and dropped or pasted
   pictures are copied over. The server only needs Python 3; nothing is installed.
+  Agent status, review, files, worktrees and git info work there too, and *Continue on a
+  Server…* / *Bring Back* move a repository with its uncommitted work.
 - **Browser pane** beside the terminals: click a listening port to open it. Agents can read
   and drive the page with `maeve browser`.
 - **Review pane**: what changed in the repository, live. Click a line to comment, and send
-  the comments to the agent.
+  the comments to the agent, or commit and push from there.
+- **Files pane**: the project's files, an editor, and search in all of them. Ctrl/Cmd+click a
+  path in a terminal to open it at the line.
+- **Agent teams**: `maeve teams` runs Claude Code's teammates as splits.
+- **Attach from anywhere**: `maeve attach` shows a terminal in another one, for example over
+  ssh from a phone.
 - **Git worktrees**: a workspace on a branch in a folder of its own, in one step.
+  Closing it offers to remove the folder once everything in it is committed.
+- **Layouts**: save an arrangement of panes and what runs in them, for you or for a project.
 - **Command palette**, with your own commands and each project's.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
@@ -29,14 +40,15 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
 - **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
   step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
-- **System monitor** in the sidebar, after btop: CPU, each core and memory, plus the GPU
+- **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, plus the GPU
   while a local model is loaded (Ollama, llama.cpp, vLLM, LM Studio, MLX and others).
   GPU readings cover NVIDIA and AMD on Linux, and macOS.
 - **Usage panel** (bottom of the sidebar): how much you use Claude, Codex and other vendors
   against each other, over 5 hours to 30 days, and plan limits where available.
 - **Settings** in the app or in one commented file, `~/.config/maeve/maeve.conf`.
 - **Session restore**: layouts, directories and Claude Code conversations come back after a
-  restart (reattached if still running in the background, resumed otherwise).
+  restart (reattached if still running in the background, resumed otherwise), with the text
+  that was on screen. Codex conversations too.
 
 ## Install
 
@@ -78,9 +90,15 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | New tab; next / previous | ⌘⇧O; Ctrl+PageDown / PageUp | Ctrl+Shift+O; Ctrl+PageDown / PageUp |
 | Command palette | ⌘⇧P | Ctrl+Shift+P |
 | New SSH workspace / worktree | ⌘⇧S / ⌘⇧Y | Ctrl+Shift+S / Y |
+| New window | ⌘N | Ctrl+Shift+Alt+N |
 | Browser / review changes | ⌘⇧L / ⌘⇧J | Ctrl+Shift+L / J |
+| Files / find in files | ⌘⇧E / ⌘⇧F | Ctrl+Shift+Alt+E / F |
 | Split right / down | ⌘D / ⌘⇧D | Ctrl+Shift+D / Ctrl+Shift+E |
-| Close pane | ⌘W | Ctrl+Shift+W |
+| Close pane / workspace | ⌘W / ⌘⇧W | Ctrl+Shift+W / Ctrl+Shift+Alt+W |
+| Reopen what was closed | ⌘⇧⌥T | Ctrl+Shift+Alt+T |
+| Zoom pane; go to one by number | ⌘⇧Enter; ⌘⇧; | Ctrl+Shift+Enter; Ctrl+Shift+; |
+| Resize pane | ⌘⇧⌥ arrows | Ctrl+Shift+arrows |
+| Select with the keyboard | ⌘⇧Space | Ctrl+Shift+Space |
 | Workspace 1–9 (9 = last) | ⌘1–9 | Alt+1–9 |
 | Next / previous workspace | ⌘⇧] / ⌘⇧[ | Ctrl+Shift+] / [ |
 | Focus pane in a direction | ⌘⌥ arrows | Ctrl+Alt+arrows |
@@ -111,6 +129,16 @@ maeve new [--name N] [--group G] [--cwd DIR] [--background] [CMD...]
 maeve ssh [USER@]HOST [CMD...]            a workspace on a server
 maeve worktree BRANCH [CMD...]            a workspace on a branch, in its own git worktree
 maeve toggle                              show or hide Maeve
+maeve open FILE[:LINE]                    in the files pane
+maeve attach [PANE]                       use a terminal from here; Ctrl+] leaves it
+maeve teams [CLAUDE ARGS]                 Claude Code agent teams, with teammates as splits
+maeve layout save NAME | open NAME | list, or tiled | main-vertical | ...
+maeve zoom | swap | resize | move         arrange panes
+maeve workspace [PANE] [--color C] [--about TEXT] [--pin] ...
+maeve resume set COMMAND...               what this terminal runs again after a reboot
+maeve events                              what happens, as JSON lines
+maeve completion bash | zsh | fish        for terminals outside Maeve; its own have it
+maeve config import-ghostty               take over font, colours and keys from Ghostty
 maeve rename NAME
 maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
 maeve clear-status KEY
@@ -148,13 +176,36 @@ maeve browser snapshot                        # the page as text, with refs: but
 maeve browser click e4                        # or a CSS selector
 maeve browser fill e2 "some text"
 maeve browser wait "Saved"
-maeve browser screenshot page.png             # also: console, eval JS, cdp METHOD JSON
+maeve browser screenshot page.png
+# also: hover, dblclick, scroll, get, is, press, console, network, cookies, dialog, eval, cdp
 ```
 
 ### Your own commands
 
 Lines of `Name = command` in `~/.config/maeve/commands`, or in a project's `.maeve/commands`,
 show in the command palette and run in a new tab.
+
+### Automations
+
+Lines of `EVENT [text] = command` in `~/.config/maeve/automations` run a command when
+something happens:
+
+```
+notification = notify-to-phone "$MAEVE_WORKSPACE: $MAEVE_BODY"
+status "needs input" = paplay ~/ping.ogg
+```
+
+The events are `notification`, `status`, `read`, `pane-opened` and `pane-closed`; with text,
+only those that contain it. What happened is in `MAEVE_*` variables (`MAEVE_WORKSPACE`,
+`MAEVE_PANE`, `MAEVE_TITLE`, `MAEVE_BODY`, `MAEVE_VALUE`). Agents write some of that text: keep
+the quotes around it, and never `eval` it.
+
+### What Maeve adds to Claude Code
+
+In Maeve's terminals `claude` is a small script, first on `PATH`, that starts the real one
+with `--settings` for hooks (status, questions, notifications, which conversation is where)
+and a status line that passes on plan limits, then runs your own. Your `~/.claude` is not
+changed. Start Maeve with `MAEVE_CLAUDE_HOOKS=0` to go without; there is then no status from hooks.
 
 Terminal escape sequences work too: OSC 9;4 progress, OSC 9 and OSC 777 notifications.
 

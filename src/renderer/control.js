@@ -46,7 +46,8 @@ export function findPane(app, ref) {
   }
   const named = app.allWs().filter((ws) => ws.displayName().toLowerCase() === key.toLowerCase());
   if (named.length === 1) return named[0].focused || named[0].panes[0];
-  throw new Error(named.length ? `${named.length} workspaces are called "${key}": use a pane id (see: maeve list)` : `no pane "${key}" (see: maeve list)`);
+  if (!named.length) throw Object.assign(new Error(`no pane "${key}" (see: maeve list)`), { elsewhere: true }); // another window may have it
+  throw new Error(`${named.length} workspaces are called "${key}": use a pane id (see: maeve list)`);
 }
 
 const describe = (p) => ({
@@ -234,6 +235,6 @@ export async function answer(app, msg) {
     if (!Object.hasOwn(COMMANDS, msg.cmd)) throw new Error(`this Maeve doesn't know "${msg.cmd}": is it older than the maeve command?`);
     return { ok: await COMMANDS[msg.cmd](app, msg) };
   } catch (e) {
-    return { error: e.message };
+    return { error: e.message, ...(e.elsewhere ? { elsewhere: true } : {}) };
   }
 }

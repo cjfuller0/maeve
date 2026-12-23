@@ -53,11 +53,12 @@ function withRestoreCommands(data, opts) {
     }
   };
   for (const g of data.groups || []) each(g.workspaces);
+  for (const w of data.windows || []) withRestoreCommands(w, opts);
   return data;
 }
 
-/** Running terminals ({id, cwd}) that no pane in the saved session has. */
-function unclaimed(data, running) {
+/** The ids of every saved pane, in every window. */
+function paneIds(data) {
   const ids = new Set();
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
@@ -66,7 +67,13 @@ function unclaimed(data, running) {
     else ids.add(node.id);
   };
   const each = (list) => (list || []).forEach((ws) => { walk(ws.layout); each(ws.children); });
-  for (const g of data?.groups || []) each(g.workspaces);
+  for (const w of [data, ...(data?.windows || [])]) for (const g of w?.groups || []) each(g.workspaces);
+  return ids;
+}
+
+/** Running terminals ({id, cwd}) that no pane in the saved session has. */
+function unclaimed(data, running) {
+  const ids = paneIds(data);
   return running.filter((p) => !ids.has(p.id));
 }
 
@@ -80,4 +87,4 @@ function withRecovered(data, lost) {
   return out;
 }
 
-module.exports = { codexCommand, load, save, legacyPath, withRestoreCommands, unclaimed, withRecovered };
+module.exports = { codexCommand, load, save, legacyPath, withRestoreCommands, paneIds, unclaimed, withRecovered };

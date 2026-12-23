@@ -5,6 +5,8 @@ const COMMANDS = {
   "new-workspace": ["New Workspace", "Cmd+T", "Ctrl+Shift+T"],
   "new-child-workspace": ["New Child Workspace", "Cmd+Alt+T", "Ctrl+Shift+N"],
   "new-ssh-workspace": ["New SSH Workspace…", "Cmd+Shift+S", "Ctrl+Shift+S"],
+  "new-window": ["New Window", "Cmd+N", "Ctrl+Shift+Alt+N"],
+  "to-new-window": ["Move Workspace to a New Window", null, null],
   "new-local-workspace": ["New Workspace on This Computer", null, null],
   "continue-on-server": ["Continue on a Server…", null, null],
   "bring-back": ["Bring Back to This Computer…", null, null],

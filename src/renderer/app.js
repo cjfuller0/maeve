@@ -37,6 +37,18 @@ class Group {
   }
 }
 
+const groupHead = (g) => ({ name: g.name, color: g.color, collapsed: g.collapsed, ...(g.host !== undefined ? { host: g.host } : {}) });
+
+function savedWs(ws) {
+  const d = {
+    name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}),
+    ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}),
+  };
+  if (ws.children.length) d.children = ws.children.map(savedWs);
+  if (ws.collapsed) d.collapsed = true;
+  return d;
+}
+
 class App {
   async start() {
     this.env = await api.env();
@@ -179,6 +191,7 @@ class App {
       this.refreshSoon();
     });
     window.addEventListener("online", () => api.remoteRetry());
+    api.onAdopt((groups) => this.adopt(groups));
     api.onRequest(async (n, msg) => {
       api.reply(n, await answer(this, msg));
       this.refresh();
@@ -237,15 +250,7 @@ class App {
       sidebar_visible: !document.body.classList.contains("no-sidebar"),
       font_scale: this.fontScale,
       theme: { bg: this.theme.vars["--bg"] }, // for the window, before the settings are read
-      groups: this.groups.map((g) => ({
-        name: g.name, color: g.color, collapsed: g.collapsed, ...(g.host !== undefined ? { host: g.host } : {}),
-        workspaces: g.workspaces.map(function ser(ws) {
-          const d = { name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}), ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}) };
-          if (ws.children.length) d.children = ws.children.map(ser);
-          if (ws.collapsed) d.collapsed = true;
-          return d;
-        }),
-      })),
+      groups: this.groups.map((g) => ({ ...groupHead(g), workspaces: g.workspaces.map(savedWs) })),
     };
   }
 
@@ -277,17 +282,33 @@ class App {
     if (!data || !(data.groups || []).some((g) => (g.workspaces || []).length)) return false;
     this.fontScale = Number(data.font_scale) || 1;
     this.toggleSidebar(data.sidebar_visible !== false);
-    for (const gd of data.groups) {
+    this.loadGroups(data.groups);
+    const all = this.allWs();
+    if (!all.length) return false;
+    this.select(all[Math.min(Number(data.selected) || 0, all.length - 1)]);
+    // panes in other workspaces start too, hidden, so their agents come back
+    for (const ws of all) this.mountWs(ws);
+    return true;
+  }
+
+  /** Workspaces from saved groups. join: into groups of the same name that are here. */
+  loadGroups(groups, join = false) {
+    const got = [];
+    for (const gd of groups) {
       let g = this.groups[0];
       if (gd.name != null) {
-        g = new Group(gd.name, gd.color, gd.collapsed);
-        if (gd.host !== undefined) g.host = gd.host;
-        this.groups.push(g);
+        g = join && this.groups.find((x) => x.name === gd.name);
+        if (!g) {
+          g = new Group(gd.name, gd.color, gd.collapsed);
+          if (gd.host !== undefined) g.host = gd.host;
+          this.groups.push(g);
+        }
       }
       const load = (wd, parent) => {
         let ws = null;
         try {
           ws = this.addWs(new Workspace(this, { layout: wd.layout, name: wd.name, ssh: wd.ssh }), g, { parent });
+          got.push(ws);
           ws.collapsed = !!wd.collapsed;
           ws.color = readColour(wd.color);
           ws.about = String(wd.about || "");
@@ -300,12 +321,34 @@ class App {
       };
       for (const wd of gd.workspaces || []) load(wd, null);
     }
-    const all = this.allWs();
-    if (!all.length) return false;
-    this.select(all[Math.min(Number(data.selected) || 0, all.length - 1)]);
-    // panes in other workspaces start too, hidden, so their agents come back
-    for (const ws of all) this.mountWs(ws);
-    return true;
+    return got;
+  }
+
+  // ------------------------------------------------------------ windows
+  /** Workspaces another window had. */
+  adopt(groups) {
+    const got = this.loadGroups(groups, true);
+    for (const ws of got) this.mountWs(ws);
+    if (got.length === 1) this.select(got[0]);
+    this.refresh(true);
+    this.saveSoon();
+  }
+
+  /** Hand a workspace, with its children, to another window; without `to`, to a new one. */
+  moveToWindow(ws, to = null) {
+    const all = flatTree([ws]);
+    if (all.some((w) => w.panes.some((p) => p.dirty))) return this.notify(ws.focused, "", "Save the file open in it first");
+    if (to === null && all.length === this.allWs().length) return; // it has this one to itself
+    const data = [{ ...groupHead(ws.group), collapsed: false, workspaces: [savedWs(ws)] }];
+    for (const w of all.reverse()) {
+      for (const p of [...w.panes]) {
+        this.forgetPane(p);
+        p.dispose(); // the terminal itself runs on
+      }
+      this.removeWorkspace(w, true);
+    }
+    api.moveToWindow(to, data);
+    if (!this.allWs().length) api.closeWindow();
   }
 
   // ------------------------------------------------------------ workspaces
@@ -399,7 +442,7 @@ class App {
     return ws;
   }
 
-  removeWorkspace(ws) {
+  removeWorkspace(ws, moving = false) {
     const order = this.allWs();
     const idx = order.indexOf(ws);
     // its children move up a level, into its place
@@ -411,7 +454,7 @@ class App {
     ws.el.remove();
     const rest = this.allWs();
     if (!rest.length) {
-      window.close(); // the last shell exited: quit, like closing the window
+      if (!moving) api.closeWindow(); // the last shell exited: quit, like closing the window
       return;
     }
     if (this.cur === ws) this.select(rest[Math.min(idx, rest.length - 1)]);
@@ -553,6 +596,7 @@ class App {
 
   // ------------------------------------------------------------ menus
   async wsMenu(ws) {
+    const windows = await api.windows();
     const items = [
       { id: "rename", label: "Rename…" },
       { id: "new", label: "New Workspace Here" },
@@ -572,6 +616,12 @@ class App {
           ...this.groups.filter((g) => g !== ws.group && g.name != null).map((g) => ({ id: `group:${this.groups.indexOf(g)}`, label: g.name })),
           null,
           { id: "newgroup", label: "New Group…" },
+        ],
+      },
+      {
+        label: "Move to Window", submenu: [
+          ...windows.map((w) => ({ id: `window:${w.id}`, label: w.title })),
+          { id: "window:", label: "New Window", enabled: this.allWs().length > flatTree([ws]).length },
         ],
       },
       null,
@@ -596,6 +646,7 @@ class App {
     else if (id === "up") this.moveWs(ws, -1);
     else if (id === "down") this.moveWs(ws, 1);
     else if (id === "newgroup") this.newGroup({ withWs: ws });
+    else if (id.startsWith("window:")) this.moveToWindow(ws, id === "window:" ? null : +id.slice(7));
     else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
     else if (id === "send") this.continueOnServer(ws);
@@ -873,6 +924,8 @@ class App {
     const actions = {
       "new-workspace": () => this.newWorkspace(),
       "new-ssh-workspace": () => this.newSshWorkspace(),
+      "new-window": () => api.moveToWindow(null, null),
+      "to-new-window": () => this.cur && this.moveToWindow(this.cur),
       "new-local-workspace": () => this.newLocalWorkspace(),
       "continue-on-server": () => this.continueOnServer(),
       "bring-back": () => this.bringBack(),

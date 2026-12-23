@@ -158,6 +158,10 @@ test("an ssh workspace: asks, runs, survives drops and quits, localhost and file
     await win.fill(".dlg-input", "open sesame");
     await win.press(".dlg-input", "Enter");
     await win.waitForFunction((id) => /line-60-/.test(window.__maeve.panesById.get(id)?.text(2000)), pane, { timeout: 20_000 });
+    // what it showed is there at once, from this computer; then the server's own, in its place
+    await win.waitForFunction(() => window.__maeve.links.get("box")?.state === "connected", null, { timeout: 20_000 });
+    await win.waitForFunction((id) => !/before the restart/.test(window.__maeve.panesById.get(id).text(2000)), pane, { timeout: 10_000 });
+    assert.equal([...(await text()).matchAll(/^line-60-é$/gm)].length, 1);
     await win.evaluate((id) => window.maeve.write(id, "echo kept:$kept\r"), pane);
     await win.waitForFunction((id) => /kept:yes/.test(window.__maeve.panesById.get(id)?.text(2000)), pane);
     await win.screenshot({ path: path.join(dirs.base, "back.png") });

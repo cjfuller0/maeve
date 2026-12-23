@@ -88,7 +88,11 @@ function which(name) {
 }
 
 // ---------------------------------------------------------------- state
-let win = null;
+let win = null; // the main window: the one that drops down, and is there first
+// every window, by its webContents' id: {w, data: its part of the session, ...}
+const wins = new Map();
+const homes = new Map(); // pane id -> the window its terminal shows in, by that id
+let lastFront = null;
 let quitting = false;
 let savedOnQuit = false;
 // the terminals live in a process of their own, which outlives this one
@@ -111,7 +115,12 @@ const ci = new CICache(which("gh"), () => (forceSlow = true));
 let gitByPane = {};
 let claudeSettings = null;
 
-const send = (ch, ...args) => win && !win.isDestroyed() && win.webContents.send(ch, ...args);
+const tellWin = (w, ch, ...args) => w && !w.isDestroyed() && w.webContents.send(ch, ...args);
+const send = (ch, ...args) => { for (const { w } of wins.values()) tellWin(w, ch, ...args); };
+/** To the window a terminal is in. */
+const sendTo = (id, ch, ...args) => (wins.has(homes.get(id)) ? tellWin(wins.get(homes.get(id)).w, ch, ...args) : send(ch, ...args));
+/** The window in use, or used last. */
+const front = () => wins.get(lastFront)?.w || win;
 
 // ---------------------------------------------------------------- setup
 function installRuntime() {
@@ -188,11 +197,11 @@ function jsonLines(text) {
   });
 }
 
-function raise() {
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+function raise(w = front()) {
+  if (!w || w.isDestroyed()) return;
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
 }
 
 /** `maeve events`: connections that hear what happens, as JSON lines. */
@@ -208,17 +217,35 @@ function tellListeners(ev) {
 /** Pass on a message that wants an answer (see src/renderer/control.js). */
 const asked = new Map(); // number -> resolve
 let asks = 0;
-function request(msg, c) {
+function askWindow(w, msg, c) {
   return new Promise((resolve) => {
+    if (!w || w.isDestroyed()) return resolve({ error: "Maeve is closing" });
     const n = ++asks;
     asked.set(n, resolve);
-    c.on("close", () => asked.delete(n));
-    if (!win || win.isDestroyed()) resolve({ error: "Maeve is closing" });
-    else {
-      if (msg.cmd === "new" && !msg.background || msg.cmd === "focus") raise();
-      send("sock:request", n, msg);
-    }
+    const gone = () => { asked.delete(n); resolve({ error: "that window was closed" }); };
+    c.on("close", gone);
+    w.once("closed", gone);
+    tellWin(w, "sock:request", n, msg);
   });
+}
+
+async function request(msg, c) {
+  // the window with the pane it is about first, then the one in use, then the others
+  const at = [homes.get(msg.pane), homes.get(msg.from), front()?.webContents.id, ...wins.keys()].filter((id) => wins.has(id));
+  const order = [...new Set(at)].map((id) => wins.get(id).w);
+  if (msg.cmd === "list") {
+    const all = await Promise.all(order.map((w) => askWindow(w, msg, c)));
+    return all.find((r) => r.error) || { ok: all.flatMap((r) => r.ok) };
+  }
+  let first = null;
+  for (const w of order.length ? order : [null]) {
+    const r = await askWindow(w, msg, c);
+    first ||= r;
+    if (r.elsewhere) continue; // not one of its panes
+    if (!r.error && (msg.cmd === "new" && !msg.background || msg.cmd === "focus")) raise(w);
+    return r;
+  }
+  return first;
 }
 
 /** One connection's messages. */
@@ -261,13 +288,14 @@ function onMessage(msg) {
 /** The theme's colours, before the renderer loads: no flash of the wrong background. */
 const savedBg = (s) => (/^#[0-9a-f]{6}$/i.test(s?.theme?.bg || "") ? s.theme.bg : "#1e2127");
 
-function createWindow(saved) {
+/** A window with a part of the session. extra: beside the main one. */
+function createWindow(saved, extra = false) {
   const b = saved?.window;
   const onScreen = b && screen.getAllDisplays().some((d) => {
     const a = d.workArea;
     return b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y;
   });
-  win = new BrowserWindow({
+  const w = new BrowserWindow({
     width: b?.width || 1300,
     height: b?.height || 820,
     ...(onScreen ? { x: b.x, y: b.y } : {}),
@@ -287,41 +315,73 @@ function createWindow(saved) {
       webviewTag: true, // browser panes; see src/main/browser.js for what they may do
     },
   });
-  browser.guard(win, () => {
+  const id = w.webContents.id;
+  const entry = { w, data: saved, unread: 0 };
+  wins.set(id, entry);
+  if (!extra) win = w;
+  w.on("closed", () => {
+    wins.delete(id);
+    if (lastFront === id) lastFront = null;
+    entry.closed?.();
+  });
+  browser.guard(w, () => {
     const keys = shortcuts(IS_MAC, settings.values.shortcuts);
     return Object.fromEntries(IN_BROWSER.map((c) => [c, keys[c]]));
   });
-  if (b?.maximized) win.maximize();
-  win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
-  win.once("ready-to-show", () => win.show());
-  win.on("focus", () => send("win:focus", true));
-  win.on("blur", () => {
-    send("win:focus", false);
+  if (b?.maximized) w.maximize();
+  w.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+  w.once("ready-to-show", () => w.show());
+  w.on("focus", () => { lastFront = id; tellWin(w, "win:focus", true); });
+  w.on("blur", () => {
+    tellWin(w, "win:focus", false);
+    if (w !== win) return;
     // a moment later: a menu or dialog of our own isn't leaving
     if (isDropdown() && settings.values["dropdown-hides"]) {
       setTimeout(() => win && !quitting && isDropdown() && !BrowserWindow.getFocusedWindow() && !win.webContents.isDevToolsFocused() && !menuOpen && win.hide(), 150);
     }
   });
-  if (isDropdown()) applyWindowStyle();
+  if (!extra && isDropdown()) applyWindowStyle();
   // keys that a full-screen program is to get, not the menu
-  win.webContents.on("before-input-event", (_e, input) => {
+  w.webContents.on("before-input-event", (_e, input) => {
     if (input.type !== "keyDown") return;
     const e = { key: input.key, code: input.code, ctrlKey: input.control, altKey: input.alt, shiftKey: input.shift, metaKey: input.meta };
-    win.webContents.setIgnoreMenuShortcuts(fullScreenProgram && (readKeyList(settings.values["full-screen-keys"]).list || []).some((k) => pressed(e, k)));
+    w.webContents.setIgnoreMenuShortcuts(fullScreenProgram && (readKeyList(settings.values["full-screen-keys"]).list || []).some((k) => pressed(e, k)));
   });
-  win.on("close", (e) => {
-    if (savedOnQuit) return;
+  w.on("close", (e) => {
+    if (savedOnQuit || entry.leaving === "done") return;
     e.preventDefault();
-    requestSaveThenQuit();
+    if (wins.size === 1 || quitting) return requestSaveThenQuit();
+    // others stay open: what is in this one goes on in another
+    if (entry.leaving) return;
+    entry.leaving = "asked";
+    tellWin(w, "app:save-request");
+    setTimeout(() => leave(entry), 1500); // it hangs: with what it saved last
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  w.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
     return { action: "deny" };
   });
-  win.webContents.on("will-navigate", (e, url) => {
+  w.webContents.on("will-navigate", (e, url) => {
     e.preventDefault();
     openExternal(url);
   });
+  return w;
+}
+
+/** Close a window that isn't the last, after handing its workspaces to another. */
+function leave(entry) {
+  if (entry.leaving === "done" || quitting) return;
+  entry.leaving = "done";
+  const { w, data } = entry;
+  const heir = w !== win ? win : [...wins.values()].find((x) => x !== entry && !x.leaving)?.w;
+  if (!heir) return requestSaveThenQuit();
+  if (w === win) {
+    win = heir;
+    if (isDropdown()) applyWindowStyle();
+  }
+  // only once its terminals have nobody watching them there
+  entry.closed = () => (data?.groups || []).some((g) => g.workspaces?.length) && tellWin(heir, "win:adopt", data.groups);
+  w.destroy();
 }
 
 function openExternal(url) {
@@ -332,6 +392,7 @@ function openExternal(url) {
 function requestSaveThenQuit() {
   if (quitting) return;
   quitting = true;
+  for (const x of wins.values()) x.final = false;
   send("app:save-request");
   setTimeout(finishQuit, 1500); // renderer hung: quit anyway with the last autosave
 }
@@ -346,11 +407,21 @@ function finishQuit() {
   app.quit();
 }
 
-function writeSession(data) {
-  if (!data || !win) return;
-  data.window = { ...(normalBounds || win.getNormalBounds()), maximized: win.isMaximized() };
+/** The session: the main window's, with the others' in `windows`. */
+function writeSession(from, data) {
+  const entry = wins.get(from);
+  if (!data || !entry) return;
+  // the last shell exited: start again next time where it was
+  if (wins.size === 1 && !(data.groups || []).some((g) => g.workspaces?.length)) return;
+  delete data.windows;
+  const { w } = entry;
+  data.window = { ...((w === win && normalBounds) || w.getNormalBounds()), maximized: w.isMaximized() };
+  entry.data = data;
+  const main = wins.get(win.webContents.id)?.data;
+  if (!main) return;
+  const windows = [...wins.values()].filter((x) => x.w !== win && x.data).map((x) => x.data);
   try {
-    session.save(SESSION_FILE(), data);
+    session.save(SESSION_FILE(), windows.length ? { ...main, windows } : { ...main, windows: undefined });
   } catch (e) {
     console.error("maeve: could not save session:", e.message);
   }
@@ -360,7 +431,7 @@ function writeSession(data) {
 function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
   if (ssh) {
     if (validHost(ssh)) remotes.open(ssh, { id: paneId, cwd, run, cols, rows, claude: sid });
-    else send("pty:data", paneId, `\r\nmaeve: "${ssh}" is not a host for ssh\r\n`);
+    else sendTo(paneId, "pty:data", paneId, `\r\nmaeve: "${ssh}" is not a host for ssh\r\n`);
     return;
   }
   const dir = cwd && fs.existsSync(cwd) ? cwd : HOME;
@@ -383,14 +454,14 @@ function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
 }
 
 function wirePtys() {
-  ptys.on("data", (id, data) => { lastOutput = Date.now(); send("pty:data", id, data); });
-  ptys.on("started", (id, info) => send("pty:started", id, info));
-  ptys.on("failed", (id, message) => send("pty:data", id, `\r\nmaeve: ${message}\r\n`));
-  ptys.on("exit", (id) => !quitting && send("pty:exit", id));
-  ptys.on("guest", (id, cols, rows) => send("pty:guest", id, cols, rows));
-  remotes.on("data", (id, data, replay) => { lastOutput = Date.now(); send("pty:data", id, data, replay); });
-  remotes.on("started", (id, info) => send("pty:started", id, info));
-  remotes.on("exit", (id) => !quitting && send("pty:exit", id));
+  ptys.on("data", (id, data) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data); });
+  ptys.on("started", (id, info) => sendTo(id, "pty:started", id, info));
+  ptys.on("failed", (id, message) => sendTo(id, "pty:data", id, `\r\nmaeve: ${message}\r\n`));
+  ptys.on("exit", (id) => !quitting && sendTo(id, "pty:exit", id));
+  ptys.on("guest", (id, cols, rows) => sendTo(id, "pty:guest", id, cols, rows));
+  remotes.on("data", (id, data, replay) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data, replay); });
+  remotes.on("started", (id, info) => sendTo(id, "pty:started", id, info));
+  remotes.on("exit", (id) => !quitting && sendTo(id, "pty:exit", id));
   remotes.on("info", onRemoteInfo);
   remotes.on("said", onRemoteSaid);
   remotes.on("sys", (host, data) => send("system:host", host, data));
@@ -459,7 +530,7 @@ async function tick() {
   // nothing was typed or printed lately: what runs hasn't changed much either
   const quiet = Date.now() - lastOutput > 5000 && !forceSlow;
   if (quiet && ticks % 3 !== 1) return;
-  if (quiet && !win.isVisible() && ticks % 15 !== 1) return;
+  if (quiet && ![...wins.values()].some(({ w }) => w.isVisible()) && ticks % 15 !== 1) return;
   remotes.askInfo();
   remoteVendors = new Map([...remoteVendors].filter(([id]) => remotes.has(id)));
   if (!ptys.pids().length && !remoteVendors.size && !runningVendors.size) return;
@@ -512,7 +583,7 @@ let sampling = false;
 
 async function sendSystem() {
   const { "show-system": show, "show-gpu": gpu } = settings.values;
-  if (!show || sampling || quitting || !win || win.isDestroyed() || win.isMinimized()) return;
+  if (!show || sampling || quitting || [...wins.values()].every(({ w }) => w.isDestroyed() || w.isMinimized())) return;
   sampling = true;
   remotes.askSys(gpu !== "never");
   try {
@@ -558,7 +629,7 @@ function settingsState() {
 }
 
 function runCommand(cmd, arg) {
-  if (cmd !== "quit-stop") return send("command", cmd, arg);
+  if (cmd !== "quit-stop") return tellWin(front(), "command", cmd, arg);
   stopOnQuit = true;
   requestSaveThenQuit();
 }
@@ -579,7 +650,7 @@ function toggleWindow() {
   if (!win) return;
   if (win.isVisible() && win.isFocused()) return win.hide();
   if (isDropdown()) placeDropdown();
-  raise();
+  raise(isDropdown() ? win : front());
 }
 
 // ---- dropdown: along the top of the screen the pointer is on
@@ -651,7 +722,14 @@ function saveDrop(name, bytes) {
 }
 
 function wireIpc() {
-  ipcMain.handle("session:load", () => {
+  let started = false;
+  ipcMain.handle("session:load", (e) => {
+    if (started || e.sender !== win?.webContents) {
+      // another window: what it was made with
+      const data = wins.get(e.sender.id)?.data;
+      return data?.groups ? session.withRestoreCommands(data) : null;
+    }
+    started = true;
     const data = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
     // terminals still running that no saved workspace claims (a crash before the save)
     const lost = session.unclaimed(data, ptys.adopted());
@@ -661,26 +739,61 @@ function wireIpc() {
     asked.get(n)?.(result);
     asked.delete(n);
   });
-  ipcMain.on("session:restored", readMissed);
-  ipcMain.on("session:save", (_e, data) => writeSession(data));
-  ipcMain.on("session:final", (_e, data) => {
-    writeSession(data);
-    finishQuit();
+  ipcMain.on("session:restored", (e) => {
+    const entry = wins.get(e.sender.id);
+    if (entry) entry.ready = true;
+    for (const [host, h] of remotes.hosts) if (h.state) e.sender.send("remote:state", host, h.state);
+    // what agents said meanwhile may be about a pane in any of them
+    if (!missedRead && [...wins.values()].every((x) => x.ready)) {
+      missedRead = true;
+      readMissed();
+    }
+  });
+  let missedRead = false;
+  ipcMain.on("session:save", (e, data) => writeSession(e.sender.id, data));
+  ipcMain.on("session:final", (e, data) => {
+    writeSession(e.sender.id, data);
+    const entry = wins.get(e.sender.id);
+    if (!quitting) return entry && leave(entry);
+    if (entry) entry.final = true;
+    if ([...wins.values()].every((x) => x.final)) finishQuit();
+  });
+  // ---- workspaces on the move between windows: their terminals stay where they are, and
+  // the window that gets them attaches, as after a restart
+  ipcMain.handle("win:list", (e) => [...wins.values()].filter((x) => x.w.webContents !== e.sender && !x.leaving).map((x) => ({ id: x.w.webContents.id, title: x.w.getTitle() })));
+  // not window.close(): that skips the "close" event, and with it the saving
+  ipcMain.on("win:close", (e) => wins.get(e.sender.id)?.w.close());
+  ipcMain.on("win:move", (e, to, groups) => {
+    const dest = wins.get(to);
+    if (dest) {
+      tellWin(dest.w, "win:adopt", groups);
+      return raise(dest.w);
+    }
+    const from = wins.get(e.sender.id);
+    const b = from?.w.getNormalBounds();
+    createWindow({ ...(from?.data || {}), windows: undefined, selected: 0, window: b && { ...b, x: b.x + 40, y: b.y + 40 }, groups: groups || [] }, true);
   });
   // `maeve DIR` starts the app with --cwd=DIR: open a workspace there
   const openArg = process.argv.find((a) => a.startsWith("--cwd="));
   const openCwd = openArg ? openArg.slice(6) : null;
-  ipcMain.handle("env", () => ({
+  ipcMain.handle("env", (e) => ({
     themes: themesIn(path.join(path.dirname(SETTINGS_FILE), "themes")),
     platform: process.platform, home: HOME, font: process.env.MAEVE_FONT || null, cwd: process.cwd(),
-    openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
+    openCwd: !started && e.sender === win?.webContents && openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
-  ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
+  ipcMain.on("pty:spawn", (e, opts) => {
+    homes.set(opts.paneId, e.sender.id);
+    spawnPane(opts);
+  });
   const screens = new Screens(path.join(app.getPath("userData"), "screens"));
   ipcMain.on("screen:save", (_e, id, text) => settings.values["restore-text"] && screens.save(id, text));
   ipcMain.handle("screen:read", (_e, id) => (settings.values["restore-text"] ? screens.read(id) : ""));
   ipcMain.on("screen:forget", (_e, id) => screens.forget(id));
-  ipcMain.on("screen:only", (_e, ids) => screens.keepOnly(new Set(settings.values["restore-text"] ? ids : [])));
+  ipcMain.on("screen:only", (e, ids) => {
+    if (e.sender !== win?.webContents) return;
+    const others = [...wins.values()].flatMap((x) => [...session.paneIds(x.data)]);
+    screens.keepOnly(new Set(settings.values["restore-text"] ? [...ids, ...others] : []));
+  });
   // end the agent in a terminal, not its shell
   ipcMain.handle("agent:end", async (_e, id, vendor) => {
     const pid = new Map(ptys.pids()).get(id);
@@ -696,7 +809,7 @@ function wireIpc() {
   ipcMain.on("pty:resize", (_e, id, cols, rows) => (remotes.has(id) ? remotes : ptys).resize(id, cols, rows));
   ipcMain.on("pty:hangup", (_e, id) => {
     if (remotes.has(id)) remotes.hangup(id);
-    else if (!ptys.hangup(id)) send("pty:exit", id);
+    else if (!ptys.hangup(id)) sendTo(id, "pty:exit", id);
   });
   ipcMain.on("remote:retry", (_e, host) => remotes.retry(host));
   ipcMain.handle("remote:hosts", () => knownHosts());
@@ -717,14 +830,14 @@ function wireIpc() {
     const img = clipboard.readImage();
     return img.isEmpty() ? null : saveDrop("clipboard.png", img.toPNG());
   });
-  ipcMain.handle("menu:popup", (_e, items) => new Promise((resolve) => {
+  ipcMain.handle("menu:popup", (e, items) => new Promise((resolve) => {
     let chosen = null;
     const toTemplate = (list) => list.map((it) => (it === null ? { type: "separator" } : {
       label: it.label,
       enabled: it.enabled !== false,
       ...(it.submenu ? { submenu: toTemplate(it.submenu) } : { click: () => (chosen = it.id) }),
     }));
-    Menu.buildFromTemplate(toTemplate(items)).popup({ window: win, callback: () => setTimeout(() => { menuOpen = false; resolve(chosen); }, 0) });
+    Menu.buildFromTemplate(toTemplate(items)).popup({ window: BrowserWindow.fromWebContents(e.sender) || win, callback: () => setTimeout(() => { menuOpen = false; resolve(chosen); }, 0) });
     menuOpen = true;
   }));
   ipcMain.handle("browser:drive", async (_e, id, op, args, timeout) => {
@@ -734,17 +847,21 @@ function wireIpc() {
       return { error: e.message };
     }
   });
-  ipcMain.on("notify", (_e, { title, body, paneId }) => {
+  ipcMain.on("notify", (e, { title, body, paneId }) => {
     if (!settings.values["desktop-notifications"] || !Notification.isSupported()) return;
     const n = new Notification({ title, body, silent: !settings.values["notification-sound"] });
     n.on("click", () => {
-      win.show();
-      win.focus();
-      send("focus-pane", paneId);
+      // the pane may have moved to another window since
+      const w = (wins.get(homes.get(paneId)) || wins.get(e.sender.id))?.w || win;
+      raise(w);
+      tellWin(w, "focus-pane", paneId);
     });
     n.show();
   });
-  ipcMain.on("badge", (_e, count) => {
+  ipcMain.on("badge", (e, own) => {
+    const entry = wins.get(e.sender.id);
+    if (entry) entry.unread = own;
+    const count = [...wins.values()].reduce((n, x) => n + x.unread, 0);
     if (IS_MAC) app.dock?.setBadge(count ? String(count) : "");
     else app.setBadgeCount(count);
   });
@@ -809,8 +926,8 @@ function wireIpc() {
   });
   ipcMain.handle("commands:custom", (_e, dir) => review.customCommands(path.join(path.dirname(SETTINGS_FILE), "commands"), dir));
   ipcMain.on("command:run", (_e, cmd) => runCommand(cmd));
-  ipcMain.on("theme:bg", (_e, color) => {
-    if (!IS_MAC && win && /^#[0-9a-f]{6}$/i.test(color)) win.setBackgroundColor(color);
+  ipcMain.on("theme:bg", (e, color) => {
+    if (!IS_MAC && /^#[0-9a-f]{6}$/i.test(color)) wins.get(e.sender.id)?.w.setBackgroundColor(color);
   });
 }
 
@@ -820,7 +937,7 @@ if (RELAUNCHING) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", raise);
+  app.on("second-instance", () => raise());
   app.whenReady().then(async () => {
     installRuntime();
     wirePtys();
@@ -831,6 +948,7 @@ if (RELAUNCHING) {
     applyKeys();
     await ptys.start().catch((e) => console.error("maeve: terminals:", e.message));
     createWindow(saved);
+    for (const w of saved?.windows || []) createWindow(w, true);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);
     setInterval(() => sendSystem().catch((e) => console.error("maeve: system monitor:", e.message)), 2000);

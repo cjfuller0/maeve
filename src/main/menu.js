@@ -32,6 +32,8 @@ function buildMenu(run, own) {
         item("New SSH Workspace…", "new-ssh-workspace"),
         item("New Workspace on This Computer", "new-local-workspace"),
         item("New Group", "new-group"),
+        item("New Window", "new-window"),
+        item("Move Workspace to a New Window", "to-new-window"),
         { type: "separator" },
         item("New Git Worktree…", "new-worktree"),
         { type: "separator" },
