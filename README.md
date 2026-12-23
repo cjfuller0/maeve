@@ -5,6 +5,7 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Workspaces** in a sidebar, optionally in coloured, collapsible **groups** (a workspace
   doesn't need a group: drag it to *No group* or use *Remove from Group*).
 - **Split panes** in any workspace.
+- **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
   through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
   Each agent's vendor logo shows next to its workspace.
@@ -13,6 +14,9 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
 - **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
   step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
+- **System monitor** in the sidebar, after btop: CPU, each core and memory, plus the GPU
+  while a local model is loaded (Ollama, llama.cpp, vLLM, LM Studio, MLX and others).
+  GPU readings cover NVIDIA and AMD on Linux, and macOS.
 - **Usage panel** (bottom of the sidebar): how much you use Claude, Codex and other vendors
   against each other, over 5 hours to 30 days, and plan limits where available.
 - **Settings** in the app or in one commented file, `~/.config/maeve/maeve.conf`.

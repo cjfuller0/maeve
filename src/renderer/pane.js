@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { el, newId } from "./util.js";
+import { acceptDrops } from "./drop.js";
 import { agentActivity } from "../shared/activity.js";
 
 const api = window.maeve;
@@ -32,6 +33,7 @@ export class Pane {
     this.el.pane = this;
     this.host = el("div.term");
     this.el.append(this.host);
+    acceptDrops(this, app);
 
     const mac = app.env.platform === "darwin";
     this.term = new Terminal({

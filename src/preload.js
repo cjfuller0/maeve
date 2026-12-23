@@ -1,5 +1,5 @@
 // The renderer's only door to the main process.
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const on = (ch) => (cb) => ipcRenderer.on(ch, (_e, ...args) => cb(...args));
 
@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("maeve", {
   badge: (count) => ipcRenderer.send("badge", count),
   openExternal: (url) => ipcRenderer.send("open-external", url),
   claudeLog: (line) => ipcRenderer.send("claude:log", line),
+  pathOf: (file) => webUtils.getPathForFile(file),
+  saveDrop: (name, bytes) => ipcRenderer.invoke("drop:save", name, bytes),
   refreshUsage: () => ipcRenderer.send("usage:refresh"),
   settings: () => ipcRenderer.invoke("settings:get"),
   setSettings: (changes) => ipcRenderer.invoke("settings:set", changes),
@@ -29,6 +31,7 @@ contextBridge.exposeInMainWorld("maeve", {
   onMessage: on("sock:message"),
   onProcs: on("procs"),
   onUsage: on("usage"),
+  onSystem: on("system"),
   onCommand: on("command"),
   onFocusPane: on("focus-pane"),
   onWindowFocus: on("win:focus"),

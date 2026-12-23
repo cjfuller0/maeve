@@ -17,6 +17,7 @@ const session = require("./session");
 const { gitInfo, PRCache, prLabel } = require("./git");
 const { CICache } = require("./ci");
 const { Usage } = require("./usage");
+const { SystemMonitor, localModels } = require("./system");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults } = require("../shared/settings");
@@ -368,6 +369,22 @@ async function tick() {
   if (changed) sendUsage();
 }
 
+// ---------------------------------------------------------------- system monitor
+const monitor = new SystemMonitor({ nvidiaSmi: which("nvidia-smi") });
+let sampling = false;
+
+async function sendSystem() {
+  const { "show-system": show, "show-gpu": gpu } = settings.values;
+  if (!show || sampling || quitting || !win || win.isDestroyed() || win.isMinimized()) return;
+  sampling = true;
+  try {
+    const models = gpu === "never" ? [] : localModels(await procinfo.psTable());
+    send("system", { ...await monitor.sample({ gpu: gpu === "always" || models.length > 0 }), models });
+  } finally {
+    sampling = false;
+  }
+}
+
 // ---------------------------------------------------------------- usage
 const VENDOR_COMMANDS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
 let scanning = false;
@@ -498,6 +515,15 @@ function wireIpc() {
       /* best effort */
     }
   });
+  // something dropped on a terminal that isn't a file on disk, e.g. from a web page
+  ipcMain.handle("drop:save", (_e, name, bytes) => {
+    const dir = path.join(RUNTIME_DIR, "dropped");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const safe = path.basename(String(name || "file")).replace(/[^\w.-]/g, "_").replace(/^\.+/, "").slice(-80) || "file";
+    const file = path.join(fs.mkdtempSync(path.join(dir, "d-")), safe);
+    fs.writeFileSync(file, bytes, { mode: 0o600 });
+    return file;
+  });
   ipcMain.on("usage:refresh", () => sendUsage());
   ipcMain.handle("settings:get", settingsState);
   ipcMain.handle("settings:set", (_e, changes) => {
@@ -542,6 +568,7 @@ if (RELAUNCHING) {
     createWindow(saved);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);
+    setInterval(() => sendSystem().catch((e) => console.error("maeve: system monitor:", e.message)), 2000);
     win.webContents.once("did-finish-load", () => setTimeout(sendUsage, 500));
   });
   app.on("before-quit", (e) => {

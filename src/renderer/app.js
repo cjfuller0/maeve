@@ -4,11 +4,13 @@ import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import { Workspace } from "./workspace.js";
 import { UsagePanel } from "./usage.js";
+import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
 import { decide } from "../shared/claude-session.js";
 import { getTheme, findTheme, DEFAULT_DARK, DEFAULT_LIGHT } from "./themes.js";
 import { ThemePicker } from "./theme-picker.js";
+import { ignoreOtherDrops } from "./drop.js";
 import { SettingsPanel } from "./settings-panel.js";
 import { same } from "../shared/settings.js";
 
@@ -43,6 +45,8 @@ class App {
     this.editing = null;
 
     this.buildChrome();
+    this.system = new SystemPanel(this.$system);
+    this.$system.hidden = !this.settings["show-system"];
     this.usage = new UsagePanel(this.$usage, {
       setPeriod: (p) => this.changeSettings({ "usage-period": p }),
       vendors: () => this.settings["usage-vendors"],
@@ -69,6 +73,7 @@ class App {
     const k = (m, l) => (mac ? m : l);
     this.$list = el("div.ws-list");
     this.$usage = el("div.usage");
+    this.$system = el("div.sys");
     this.$bellCount = el("span.bell-count");
     this.$bell = el("button.tool.bell", { title: `Notifications (${k("⌘⇧I", "Ctrl+Shift+I")})`, on: { click: () => this.toggleNotes() } },
       svgIcon("bell"), this.$bellCount);
@@ -82,6 +87,7 @@ class App {
           btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")}; child workspace: ${k("⌥⌘T", "Ctrl+Shift+N")})`, () => this.newWorkspace()),
           btn("folder", `New group (${k("⌘⇧G", "Ctrl+Shift+G")})`, () => this.newGroup({ withWs: this.cur })))),
       this.$list,
+      this.$system,
       this.$usage);
     this.$resizer = el("div.side-resizer");
     this.$stack = el("main.stack");
@@ -139,6 +145,7 @@ class App {
 
   // ------------------------------------------------------------ wiring
   wire() {
+    ignoreOtherDrops(this);
     api.onData((id, data) => this.panesById.get(id)?.term.write(data));
     api.onExit((id) => {
       const p = this.panesById.get(id);
@@ -146,6 +153,7 @@ class App {
     });
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
+    api.onSystem((data) => this.system.update(data));
     api.onUsage((data) => this.usage.update(data));
     api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
     api.onCommand((cmd, arg) => this.command(cmd, arg));
@@ -818,6 +826,7 @@ class App {
       this.applyTheme();
     }
     this.$usage.hidden = !this.settings["show-usage"];
+    this.$system.hidden = !this.settings["show-system"];
     this.usage.render();
     this.refresh();
   }
@@ -899,6 +908,7 @@ class App {
     if (t.fx) document.body.dataset.fx = t.fx;
     else delete document.body.dataset.fx;
     for (const p of this.panesById.values()) p.term.options.theme = t.term;
+    this.system.draw(); // its colours are read from the theme
     api.setWindowBg(t.vars["--bg"]);
   }
 

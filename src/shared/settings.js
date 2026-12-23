@@ -36,6 +36,10 @@ const SETTINGS = [
   { key: "notification-sound", type: "bool", default: true, label: "Sound", help: "Play the system's sound with them" },
   { key: "notify-on-bell", type: "bool", default: true, label: "Terminal bell", help: "Treat the bell as a notification" },
 
+  { section: "System monitor" },
+  { key: "show-system", type: "bool", default: true, label: "System monitor", help: "Show CPU and memory above the usage panel" },
+  { key: "show-gpu", type: "choice", options: ["auto", "always", "never"], default: "auto", label: "GPU", help: "auto shows it while a local model is running" },
+
   { section: "Usage" },
   { key: "show-usage", type: "bool", default: true, label: "Usage panel", help: "Show token usage at the bottom of the sidebar" },
   { key: "usage-period", type: "choice", options: ["5h", "24h", "7d", "30d"], default: "7d", label: "Period", help: "How far back to add up and compare usage" },

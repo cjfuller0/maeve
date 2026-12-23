@@ -59,8 +59,16 @@ function readStdin() {
     let s = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (d) => (s += d));
-    process.stdin.on("end", () => resolve(s));
-    setTimeout(() => resolve(s), 3000);
+    // don't wait forever; and don't let the timer keep us alive, as Claude Code waits for
+    // its hooks around every tool call
+    const giveUp = setTimeout(() => {
+      process.stdin.destroy();
+      resolve(s);
+    }, 3000);
+    process.stdin.on("end", () => {
+      clearTimeout(giveUp);
+      resolve(s);
+    });
   });
 }
 

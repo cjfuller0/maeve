@@ -178,6 +178,31 @@ input.rename {
 @keyframes busy { from { margin-left: -30%; } to { margin-left: 100%; } }
 .plabel { color: var(--muted); }
 
+/* ---------- system monitor */
+.sys { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--line); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sys:empty { display: none; }
+.sys-head { display: flex; align-items: baseline; gap: 6px; }
+.sys-title { font-weight: 800; letter-spacing: 0.06em; color: var(--muted); }
+.sys-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.sys-temp { color: var(--muted); }
+.sys-pct { min-width: 32px; text-align: right; font-weight: 700; }
+.sys-graph { display: block; width: 100%; height: 33px; margin: 4px 0 5px; }
+.sys-cores { display: flex; gap: 2px; height: 12px; margin-bottom: 6px; }
+.sys-cores span { flex: 1; min-width: 1px; display: flex; align-items: flex-end; background: var(--tint); }
+.sys-cores i { width: 100%; }
+.sys-meter { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.sys-name { width: 32px; }
+.sys-blocks {
+  flex: 1; height: 7px; background: var(--tint);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px);
+}
+.sys-blocks.none { visibility: hidden; }
+.sys-blocks i { display: block; height: 100%; background: linear-gradient(90deg, var(--green), var(--yellow) 60%, var(--red)); }
+.sys-gpu { margin-top: 9px; }
+.sys-none { margin-top: 2px; color: var(--muted); }
+/* a short window: leave room for the workspaces */
+@media (max-height: 620px) { .sys-graph, .sys-cores { display: none; } }
+
 /* ---------- usage panel */
 .usage { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
 .usage-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; }
@@ -260,6 +285,7 @@ body.mac.no-sidebar .main-top { padding-left: 78px; }
   border: 2px solid transparent; border-radius: 6px; padding: 2px 0 2px 6px;
 }
 .pane.unread { border-color: var(--ring); }
+.pane.drop-file { outline: 2px dashed var(--ring); outline-offset: -4px; }
 .term { flex: 1; min-width: 0; min-height: 0; }
 .term .xterm { height: 100%; }
 /* xterm.js draws its own overlay scrollbar: hide the native one, and its black backing

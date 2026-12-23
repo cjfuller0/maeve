@@ -15,6 +15,15 @@ function cleanEnv(extra) {
   return { ...env, ...extra };
 }
 
+// A test that fails leaves its Maeve running, and node waits for it forever (CI once
+// sat for 6 hours): whatever is still open when a test file is done gets killed.
+const running = new Set();
+if (process.env.NODE_TEST_CONTEXT) {
+  require("node:test").after(() => {
+    for (const p of running) p.kill("SIGKILL");
+  });
+}
+
 async function launch(dirs) {
   const app = await _electron.launch({
     executablePath: require("electron"),
@@ -25,8 +34,11 @@ async function launch(dirs) {
     }),
     timeout: 30_000,
   });
+  const proc = app.process();
+  running.add(proc);
+  proc.once("exit", () => running.delete(proc));
   const win = await app.firstWindow();
-  await win.waitForFunction(() => window.__maeve && window.__maeve.allWs && window.__maeve.allWs().length > 0);
+  await win.waitForFunction(() => window.__maeve?.groups && window.__maeve.allWs().length > 0);
   return { app, win };
 }
 
