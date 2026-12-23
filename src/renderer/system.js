@@ -97,7 +97,7 @@ export class SystemPanel {
     if (d.gpus) {
       const what = d.models.join(", ");
       d.gpus.forEach((g, i) => parts.push(el("div.sys-gpu",
-        this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what || g.name, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
+        this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
         this.graph(m.gpu.get(`${i} ${g.name}`), `${g.name} load over the last few minutes`),
         g.memUsed === null ? null : this.meter(g.memTotal ? "VRAM" : "Mem", g.memUsed, g.memTotal))));
       // nothing to read: worth saying only when a model should be using one
