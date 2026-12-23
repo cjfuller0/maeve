@@ -11,12 +11,18 @@ const shell = require("../src/main/shell");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const which = (name) => process.env[`MAEVE_TEST_${name.toUpperCase()}`] || process.env.PATH.split(":").map((d) => path.join(d, name)).find((f) => fs.existsSync(f));
 
-for (const name of ["bash", "zsh", "fish"]) {
-  const file = which(name);
-  test(`${name} says where commands begin and end`, { skip: !file && "not installed", timeout: 20_000 }, async () => {
+for (const [name, label] of [["bash", "bash"], ["bash", "bash32"], ["zsh", "zsh"], ["fish", "fish"]]) {
+  // MAEVE_TEST_BASH32: an old bash like macOS has, without PS0
+  const file = label === "bash32" ? process.env.MAEVE_TEST_BASH32 : which(name);
+  test(`${label} says where commands begin and end`, { skip: !file && "not installed", timeout: 20_000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-marks-"));
     const made = shell.install(path.join(dir, "int"));
     const integrationDir = typeof made === "string" ? made : path.join(dir, "int");
+    if (label === "bash32") {
+      // this computer's is written for its newer bash
+      const rc = path.join(integrationDir, "bashrc");
+      fs.writeFileSync(rc, fs.readFileSync(rc, "utf8").replaceAll("/etc/bash.bashrc", "/nonexistent"));
+    }
     // a prompt of the user's own, made anew each time, with the exit code in it
     fs.writeFileSync(path.join(dir, ".bashrc"), 'PROMPT_COMMAND=\'PS1="b$? > "\'\n');
     fs.writeFileSync(path.join(dir, ".zshrc"), 'precmd() { PS1="b$? > " }\n');
@@ -59,7 +65,7 @@ for (const name of ["bash", "zsh", "fish"]) {
     } finally {
       p.kill("SIGKILL");
       term.dispose();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 }

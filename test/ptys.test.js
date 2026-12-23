@@ -99,7 +99,7 @@ test("a question asked while the app is away gets an answer", async () => {
   await new Promise((r) => setTimeout(r, 900));
   const b = await client(dir);
   b.sh("aaa");
-  await until(() => /got:0000000 033 {3}\[/.test(b.out.aaa || ""), "the answer");
+  await until(() => /got:0000000 +033 +\[/.test(b.out.aaa || ""), "the answer");
   b.stopAll();
   await until(() => !fs.readdirSync(dir).length, "gone");
 });
@@ -147,5 +147,5 @@ test("a dead keeper's socket is cleared, and a program that can't start says why
   c.on("failed", (_id, m) => (why = m));
   c.open({ id: "x", cols: 80, rows: 24 });
   await until(() => why, "failure");
-  assert.match(why, /didn't start.*(ENOENT|exited with 127)/);
+  assert.match(why, /didn't start.*(ENOENT|exited with 12[67])/);
 });

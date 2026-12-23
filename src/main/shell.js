@@ -60,6 +60,7 @@ if [ -z "$__maeve_marks" ]; then
   __maeve_status() { local s=$?; printf '\\e]133;D;%s\\a' "$s"; return "$s"; }
   __maeve_prompt() {
     local s=$?
+    __maeve_ready=1
     case "$PS1" in *'133;A'*) ;; *) PS1='\\[\\e]133;A\\a\\]'"$PS1"'\\[\\e]133;B\\a\\]' ;; esac
     return "$s"
   }
@@ -69,7 +70,17 @@ if [ -z "$__maeve_marks" ]; then
 $PROMPT_COMMAND
 __maeve_prompt" ;;
   esac
-  PS0='\\e]133;C\\a'"$PS0"
+  if [ $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1])) -ge 404 ]; then
+    PS0='\\e]133;C\\a'"$PS0"
+  elif [ -z "$(trap -p DEBUG)" ]; then
+    # no PS0 yet (macOS has bash 3.2): before the first command after a prompt instead
+    __maeve_before() {
+      [ -n "$__maeve_ready" ] && [ -z "$COMP_LINE" ] || return 0
+      __maeve_ready=
+      [ "$1" = __maeve_status ] || printf '\\e]133;C\\a'
+    }
+    trap '__maeve_before "$BASH_COMMAND"' DEBUG
+  fi
 fi
 `,
   zsh: `# Maeve: marks for prompts and commands
