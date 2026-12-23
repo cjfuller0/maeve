@@ -171,6 +171,27 @@ async function listeningPorts(pids) {
   return new Map([...out].map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
 }
 
+/** The ports worth showing of a terminal's programs: [{port, name}]. Not those an agent
+ * itself listens on (for its editor, say): only what is started from it. */
+function servers(pids, table, portsOf, not = new Set()) {
+  const out = new Map();
+  for (const pid of pids) {
+    const args = table.procs.get(+pid)?.args || "";
+    if (vendorOf(args)) continue;
+    for (const port of portsOf(pid) || []) if (!not.has(port) && !out.has(port)) out.set(port, serverName(args));
+  }
+  return [...out].map(([port, name]) => ({ port, name })).sort((a, b) => a.port - b.port);
+}
+
+/** "python3 -m http.server" -> "http.server", "node …/vite/bin/vite.js" -> "vite". */
+function serverName(args) {
+  const [name, ...rest] = programOf(args);
+  if (!name) return "";
+  if (/^python[\d.]*$/.test(name) && rest[0] === "-m" && rest[1]) return rest[1].split(".").slice(-2).join(".");
+  return name.replace(/\.(c|m)?(js|ts|py|rb)$/, "").slice(0, 24);
+}
+
 module.exports = {
+  servers,
   parsePs, psTable, descendants, programOf, commandLabel, foreground, vendorOf, VENDORS, cwds, listeningPorts, IS_MAC,
 };

@@ -31,6 +31,7 @@ class Group {
     this.name = name; // null: the ungrouped section at the top, which has no header
     this.color = GROUP_COLORS[color] ? color : "blue";
     this.collapsed = !!collapsed;
+    this.host = undefined; // where its new workspaces run: an ssh host, or null for here
     this.workspaces = [];
   }
 }
@@ -57,11 +58,15 @@ class App {
 
     this.applyChrome();
     this.buildChrome();
-    this.system = new SystemPanel(this.$system);
+    this.system = new SystemPanel(this.$system, {
+      hosts: () => new Map(this.allWs().filter((ws) => ws.ssh).map((ws) => [ws.ssh, this.links.get(ws.ssh)?.state || "off"])),
+      current: () => this.cur?.ssh || null,
+    });
     this.$system.hidden = !this.settings["show-system"];
     this.usage = new UsagePanel(this.$usage, {
       setPeriod: (p) => this.changeSettings({ "usage-period": p }),
       vendors: () => this.settings["usage-vendors"],
+      remote: () => this.allWs().some((ws) => ws.ssh),
     });
     this.$usage.hidden = !this.settings["show-usage"];
     this.wire();
@@ -187,6 +192,7 @@ class App {
     api.onMessage((msg) => this.onMessage(msg));
     api.onProcs((info) => this.onProcs(info));
     api.onSystem((data) => this.system.update(data));
+    api.onHostSystem((host, data) => this.system.update(data, host));
     api.onUsage((data) => this.usage.update(data));
     api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
     api.onCommand((cmd, arg) => this.command(cmd, arg));
@@ -226,7 +232,7 @@ class App {
       font_scale: this.fontScale,
       theme: { bg: this.theme.vars["--bg"] }, // for the window, before the settings are read
       groups: this.groups.map((g) => ({
-        name: g.name, color: g.color, collapsed: g.collapsed,
+        name: g.name, color: g.color, collapsed: g.collapsed, ...(g.host !== undefined ? { host: g.host } : {}),
         workspaces: g.workspaces.map(function ser(ws) {
           const d = { name: ws.name, layout: ws.serialize(), ...(ws.ssh ? { ssh: ws.ssh } : {}), ...(ws.color ? { color: ws.color } : {}), ...(ws.about ? { about: ws.about } : {}), ...(ws.pinned ? { pinned: true } : {}) };
           if (ws.children.length) d.children = ws.children.map(ser);
@@ -255,6 +261,7 @@ class App {
       let g = this.groups[0];
       if (gd.name != null) {
         g = new Group(gd.name, gd.color, gd.collapsed);
+        if (gd.host !== undefined) g.host = gd.host;
         this.groups.push(g);
       }
       const load = (wd, parent) => {
@@ -340,9 +347,12 @@ class App {
    * link opened from a tab). Otherwise next to the current one, unless group or root
    * says to start at the top level of a group. */
   newWorkspace({ cwd, group, name, run, ssh, url, parent = null, root = false, select = true } = {}) {
-    if (cwd == null && !ssh && parent?.ssh) {
-      ssh = parent.ssh;
-      cwd = parent.focused?.cwd();
+    // where it runs: said, or its parent's place, or its group's, or that of the one in view
+    if (cwd == null && ssh === undefined) {
+      const into = parent ? null : group || (root ? null : this.cur?.group);
+      const from = parent || (into?.host === undefined && this.settings["new-workspace-directory"] === "current" && !root ? this.cur : null);
+      ssh = (from ? from.ssh : into?.host) || null;
+      if (from?.ssh) cwd = from.focused?.cwd();
     }
     if (cwd == null && !ssh) {
       // a child always starts where its parent is
@@ -401,7 +411,10 @@ class App {
       for (const p of ws.panes) p.refit();
       (ws.focused || ws.panes[0])?.focus();
     });
-    if (prev !== ws) this.refresh();
+    if (prev !== ws) {
+      this.refresh();
+      if (prev?.ssh !== ws.ssh) this.system.render();
+    }
   }
 
   step(d) {
@@ -542,6 +555,7 @@ class App {
         ],
       },
       null,
+      ws.ssh ? { id: "back", label: "Bring Back to This Computer…" } : { id: "send", label: "Continue on a Server…" },
       ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
       { id: "close", label: "Close Workspace" },
@@ -564,6 +578,8 @@ class App {
     else if (id === "newgroup") this.newGroup({ withWs: ws });
     else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
+    else if (id === "send") this.continueOnServer(ws);
+    else if (id === "back") this.bringBack(ws);
     else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
     else if (id === "close") ws.close();
   }
@@ -584,11 +600,17 @@ class App {
   }
 
   async groupMenu(g) {
+    const hosts = await this.knownHosts();
     const items = [
       { id: "rename", label: "Rename…" },
       { label: "Colour", submenu: Object.keys(GROUP_COLORS).map((c) => ({ id: `color:${c}`, label: (c === g.color ? "✓ " : "") + c[0].toUpperCase() + c.slice(1) })) },
       null,
-      { id: "new", label: "New Workspace in Group" },
+      { id: "new", label: g.host ? `New Workspace on ${g.host}` : "New Workspace in Group" },
+      { label: "New Workspaces Run On", submenu: [
+        { id: "host:", label: `${g.host === undefined ? "✓ " : ""}The Same as the Current One` },
+        { id: "host:-", label: `${g.host === null ? "✓ " : ""}This Computer` },
+        ...hosts.map((h) => ({ id: `host:${h}`, label: `${g.host === h ? "✓ " : ""}${h}` })),
+      ] },
       { id: "toggle", label: g.collapsed ? "Expand" : "Collapse" },
       { id: "read", label: "Mark All Read" },
       null,
@@ -600,6 +622,7 @@ class App {
     if (!id) return;
     if (id === "rename") this.startRename({ group: g });
     else if (id.startsWith("color:")) g.color = id.slice(6);
+    else if (id.startsWith("host:")) g.host = id === "host:-" ? null : id.slice(5) || undefined;
     else if (id === "new") this.newWorkspace({ group: g, root: true });
     else if (id === "toggle") g.collapsed = !g.collapsed;
     else if (id === "read") flatTree(g.workspaces).forEach((ws) => ws.panes.forEach((p) => this.markRead(p)));
@@ -778,7 +801,7 @@ class App {
       for (const [k, st] of Object.entries(p.status)) if (st.owner && !p.procs.includes(st.owner)) delete p.status[k];
     }
     for (const ws of this.allWs()) {
-      ws.ports = [...new Set(ws.panes.flatMap((p) => p.ports || []))].sort((a, b) => a - b);
+      ws.ports = [...new Map(ws.panes.flatMap((p) => p.ports || []).map((x) => [x.port, x])).values()].sort((a, b) => a.port - b.port);
       const g = (ws.focused || ws.panes[0])?.git;
       ws.branch = g?.branch || null;
       ws.pr = g?.pr || null;
@@ -821,6 +844,9 @@ class App {
     const actions = {
       "new-workspace": () => this.newWorkspace(),
       "new-ssh-workspace": () => this.newSshWorkspace(),
+      "new-local-workspace": () => this.newLocalWorkspace(),
+      "continue-on-server": () => this.continueOnServer(),
+      "bring-back": () => this.bringBack(),
       "new-child-workspace": () => this.newWorkspace({ parent: ws }),
       "indent-workspace": () => ws && this.indent(ws),
       "outdent-workspace": () => ws && this.outdent(ws),
@@ -1031,19 +1057,19 @@ class App {
     if (!ws) return;
     const has = ws.panes.find((p) => p.kind === "review");
     if (has) return this.focusPane(has);
-    if (ws.ssh) return this.notify(ws.focused, "", "Reviewing changes works for repositories on this computer only, for now");
     ws.split("h", { review: ws.focused.cwd() });
   }
 
   async openWorktree(branch, cwd, opts) {
-    const r = await api.worktree(cwd, branch);
+    const ssh = opts.parent?.ssh || null;
+    const r = await api.worktree(cwd, branch, ssh);
     if (r.error) throw new Error(r.error);
-    return { path: r.ok.path, ws: this.newWorkspace({ ...opts, cwd: r.ok.path, name: branch }) };
+    return { path: r.ok.path, ws: this.newWorkspace({ ...opts, cwd: r.ok.path, ssh, name: branch }) };
   }
 
   async newWorktree() {
     const ws = this.cur;
-    if (!ws || ws.ssh) return;
+    if (!ws) return;
     let text = "A branch in a folder of its own, so that two agents don't edit the same files. A new branch starts from the current commit.";
     for (;;) {
       const branch = await ask({ title: "New git worktree", text, input: true, placeholder: "Branch", ok: "Open" });
@@ -1056,10 +1082,46 @@ class App {
     }
   }
 
+  /** Servers it knows: those in use, and those in ~/.ssh/config. */
+  async knownHosts() {
+    return [...new Set([...this.allWs().map((ws) => ws.ssh).filter(Boolean), ...await api.sshHosts()])].slice(0, 20);
+  }
+
+  /** The same folder's twin elsewhere is a new workspace: say where. */
+  newLocalWorkspace() {
+    this.newWorkspace({ ssh: null, cwd: this.cur?.ssh ? this.env.home : undefined });
+  }
+
+  /** Work in this repository, on a server from now on. The workspace here stays. */
+  async continueOnServer(ws = this.cur) {
+    if (!ws) return;
+    if (ws.ssh) return this.notify(ws.focused, "", `This workspace is on ${ws.ssh} already`);
+    let text = "Sends this branch and what isn't committed yet, new files included, to the same folder on the server. Files that git ignores stay here.";
+    for (;;) {
+      const host = (await ask({ title: "Continue on a server", text, input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Send", suggest: await this.knownHosts() }))?.trim();
+      if (!host) return;
+      const r = await api.sendWork(ws.focused.cwd(), host);
+      if (r.ok) return this.newWorkspace({ ssh: host, cwd: r.ok.path, name: ws.name, parent: ws });
+      text = `That didn't work: ${r.error}`;
+    }
+  }
+
+  async bringBack(ws = this.cur) {
+    if (!ws) return;
+    if (!ws.ssh) return this.notify(ws.focused, "", "This workspace is on this computer already");
+    const ok = await ask({ title: "Bring this back?", text: `Gets the branch, and what isn't committed yet, from ${ws.ssh} into the same folder here. Nothing here is overwritten, and what runs there goes on.`, ok: "Bring back" });
+    if (!ok) return;
+    const r = await api.fetchWork(ws.focused.cwd(), ws.ssh);
+    if (r.error) return this.notify(ws.focused, "", `Couldn't bring it back: ${r.error}`);
+    const here = this.allWs().find((x) => !x.ssh && x.panes.some((p) => p.cwd() === r.ok.path));
+    if (here) this.select(here);
+    else this.newWorkspace({ ssh: null, cwd: r.ok.path, root: true, group: ws.group });
+  }
+
   async newSshWorkspace() {
     const ssh = await ask({
       title: "New SSH workspace", text: "Its terminals keep running on the server, even while you aren't connected.",
-      input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Connect", suggest: await api.sshHosts(),
+      input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Connect", suggest: await this.knownHosts(),
     });
     if (ssh) this.newWorkspace({ ssh: ssh.trim() });
   }
@@ -1274,15 +1336,15 @@ class App {
     const statuses = ws.statuses();
     const parts = [];
     const link = ws.ssh && this.links.get(ws.ssh)?.state;
-    if (ws.ssh) parts.push(`⇅ ${ws.name ? ws.ssh : "ssh"}${link === "connected" ? "" : link === "connecting" ? " · connecting" : " · not connected"}`);
     const cwd = (ws.focused || ws.panes[0])?.cwd();
     if (ws.branch && this.settings["show-git"]) {
       parts.push(`⎇ ${ws.branch}`);
       if (ws.pr) parts.push(ws.pr);
     } else if (cwd && cwd !== this.env.home && cwd !== "~") parts.push(ws.ssh ? cwd : cwd.replace(this.env.home, "~"));
     if (ws.panes.length > 1) parts.push(`${ws.panes.length} panes`);
-    const ports = !this.settings["show-ports"] ? [] : ws.ports.slice(0, 4).map((port) => el("button.ws-port", {
-      text: `:${port}`, title: `Open localhost:${port} here (Ctrl or Cmd: in your own browser)`,
+    const ports = !this.settings["show-ports"] ? [] : ws.ports.slice(0, 4).map(({ port, name }) => el("button.ws-port", {
+      text: `${name ? `${name} ` : ""}:${port}`,
+      title: `${name || "A program"} is serving on port ${port}${ws.ssh ? ` of ${ws.ssh}` : ""}. Click to open it here${ws.ssh ? "" : " (Ctrl or Cmd: in your own browser)"}`,
       on: {
         click: (e) => {
           e.stopPropagation();
@@ -1387,6 +1449,10 @@ class App {
       hidden.length ? el("span.ws-folded", {
         title: hidden.map((c) => c.displayName()).join("\n"),
         text: `+${hidden.length}`,
+      }) : null,
+      ws.ssh ? el(`span.ws-place${link === "connected" ? "" : ".down"}`, {
+        text: `⇅ ${ws.ssh.replace(/^.*@/, "")}${link === "connected" ? "" : link === "connecting" ? "…" : " off"}`,
+        title: `Runs on ${ws.ssh}, and goes on there without this computer.${link === "connected" ? "" : link === "connecting" ? " Connecting." : " Not connected now."}`,
       }) : null,
       ws.pinned ? el("span.ws-pin", { text: "⌃", title: "Pinned" }) : null,
       ws.unread || hidden.some((c) => c.unread) ? el("span.ws-dot", { text: "●" }) : null),

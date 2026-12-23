@@ -458,7 +458,7 @@ export class Workspace {
     if (this.name) return this.name;
     if (this.panes.every((p) => p.kind)) return (this.focused || this.panes[0])?.title || "Browser";
     const cwd = (this.focused || this.panes[0])?.cwd();
-    if (this.ssh) return `${/^(~|\/root|\/(home|Users)\/[^/]+)$/.test(cwd) ? "" : `${basename(cwd)} · `}${this.ssh}`;
+    if (this.ssh) return /^(~|\/root|\/(home|Users)\/[^/]+)$/.test(cwd) ? "~" : basename(cwd);
     return cwd && cwd !== this.app.env.home ? basename(cwd) : "~";
   }
 

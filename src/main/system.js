@@ -128,12 +128,32 @@ function cpuTempFile(root = "/sys/class/hwmon") {
   return null;
 }
 
+/** Real cores, from /proc/cpuinfo (threads of one core share its ids); null if it doesn't say. */
+function realCores(cpuinfo) {
+  const seen = new Set();
+  for (const block of cpuinfo.split(/\n\s*\n/)) {
+    const core = block.match(/^core id\s*:\s*(\d+)/m);
+    if (core) seen.add(`${block.match(/^physical id\s*:\s*(\d+)/m)?.[1] || 0}/${core[1]}`);
+  }
+  return seen.size || null;
+}
+
+function coresHere() {
+  try {
+    if (IS_MAC) return Number(require("child_process").execFileSync("sysctl", ["-n", "hw.physicalcpu"], { encoding: "utf8" })) || null;
+    return realCores(fs.readFileSync("/proc/cpuinfo", "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- sampling
 class SystemMonitor {
   constructor({ nvidiaSmi = null } = {}) {
     this.nvidiaSmi = nvidiaSmi;
     this.nvidiaRetry = 0;
     this.last = os.cpus();
+    this.real = coresHere();
     this.tempFile = IS_MAC ? null : cpuTempFile();
   }
 
@@ -160,7 +180,7 @@ class SystemMonitor {
     const temp = this.tempFile ? readNum(this.tempFile) : null;
     return {
       cpu: {
-        model: now[0]?.model.trim() || "CPU", cores, load: cores.reduce((a, b) => a + b, 0) / (cores.length || 1),
+        model: now[0]?.model.trim() || "CPU", real: this.real, cores, load: cores.reduce((a, b) => a + b, 0) / (cores.length || 1),
         temp: temp === null ? null : temp / 1000,
       },
       mem: { used: macUsed ?? total - os.freemem(), total },
@@ -169,4 +189,4 @@ class SystemMonitor {
   }
 }
 
-module.exports = { SystemMonitor, modelRuntime, localModels, coreLoads, parseNvidia, parseIoreg, parseVmStat, sysfsGpus };
+module.exports = { SystemMonitor, modelRuntime, localModels, coreLoads, realCores, parseNvidia, parseIoreg, parseVmStat, sysfsGpus };

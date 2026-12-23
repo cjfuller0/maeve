@@ -101,13 +101,13 @@ class CICache {
   }
 
   /** What is known now; looks it up again in the background when that is old. */
-  get(root, branch) {
-    if (!this.run || !root || !branch || !hasWorkflows(root)) return null;
-    const key = `${root}\0${branch}`;
+  get(root, branch, repo = null) {
+    if (!this.run || !branch || !(repo || (root && hasWorkflows(root)))) return null;
+    const key = `${repo || root}\0${branch}`;
     const hit = this.cache.get(key);
     if ((!hit || Date.now() > hit.until) && !this.pending.has(key)) {
       this.pending.add(key);
-      this.fetch(root, branch)
+      this.fetch(root, branch, repo)
         .catch(() => ({ info: null, ttl: ERROR_MS }))
         .then(({ info, ttl }) => {
           this.cache.set(key, { info, until: Date.now() + ttl });
@@ -118,14 +118,16 @@ class CICache {
     return hit ? hit.info : null;
   }
 
-  async fetch(root, branch) {
-    const runs = await this.run(["run", "list", "--branch", branch, "--limit", "20", "--json", RUN_FIELDS], root);
+  async fetch(root, branch, repo) {
+    const at = repo ? ["--repo", repo] : [];
+    if (repo) root = undefined;
+    const runs = await this.run(["run", "list", ...at, `--branch=${branch}`, "--limit", "20", "--json", RUN_FIELDS], root);
     const current = currentRuns(runs);
     const lead = leadRun(current);
     let jobs = [];
     if (lead && ["running", "failed"].includes(stateOf(lead))) {
       // the status is still worth showing without its jobs
-      jobs = await this.run(["run", "view", String(lead.databaseId), "--json", "jobs"], root).then((r) => r.jobs || [], () => []);
+      jobs = await this.run(["run", "view", ...at, String(lead.databaseId), "--json", "jobs"], root).then((r) => r.jobs || [], () => []);
     }
     const busy = current.some((r) => r.status !== "completed");
     return { info: summarize(runs, jobs), ttl: busy ? BUSY_MS : IDLE_MS };

@@ -37,7 +37,7 @@ export class ReviewPane {
     if (this.loading) return;
     this.loading = true;
     const { since } = this;
-    const r = await api.changes(this.dir, since);
+    const r = await api.changes(this.dir, since, this.ws.ssh);
     this.loading = false;
     if (since !== this.since) return this.load();
     const seen = JSON.stringify(r);

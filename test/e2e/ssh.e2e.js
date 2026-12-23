@@ -22,7 +22,7 @@ async function server(base) {
   keygen("me", "open sesame");
   fs.copyFileSync(path.join(d, "me.pub"), path.join(d, "authorized"));
   fs.writeFileSync(path.join(d, "sshd_config"), `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${d}/host\nPidFile ${d}/pid\nAuthorizedKeysFile ${d}/authorized
-StrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSetEnv MAEVE_REMOTE_DIR=${there}\n`);
+StrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSetEnv MAEVE_REMOTE_DIR=${there} HOME=${there}\n`);
   fs.writeFileSync(path.join(d, "ssh_config"), `Host box\n HostName 127.0.0.1\n Port ${port}\n User ${os.userInfo().username}\n IdentityFile ${d}/me\n IdentitiesOnly yes\n IdentityAgent none\n UserKnownHostsFile ${d}/known\n GlobalKnownHostsFile /dev/null\n`);
   const ssh = path.join(d, "ssh");
   fs.writeFileSync(ssh, `#!/bin/sh\nexec ssh -F ${d}/ssh_config "$@"\n`, { mode: 0o700 });
@@ -46,6 +46,8 @@ StrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthenticati
 test("an ssh workspace: asks, runs, survives drops and quits, localhost and files", { timeout: 180_000, skip: !SSHD && "no sshd here" }, async () => {
   const dirs = tempDirs();
   const s = await server(dirs.base);
+  dirs.home = path.join(dirs.base, "home");
+  fs.mkdirSync(dirs.home);
   try {
     let { app, win } = await launch(dirs, { MAEVE_SSH: s.ssh });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1200, 800));
@@ -63,18 +65,65 @@ test("an ssh workspace: asks, runs, survives drops and quits, localhost and file
     const pane = await win.evaluate(() => window.__maeve.cur.focused.id);
 
     // it is over there: ssh's own variables, a folder and what runs in it
-    await type(win, `cd ${s.there} && echo "conn:\${SSH_CONNECTION%% *} surf:$MAEVE_SURFACE;"\r`);
-    await waitForText(win, /conn:127\.0\.0\.1 surf:;/);
+    await type(win, `cd ${s.there} && echo "conn:\${SSH_CONNECTION%% *} surf:$MAEVE_SURFACE; $(command -v maeve claude | wc -l)"\r`);
+    await waitForText(win, new RegExp(`conn:127\\.0\\.0\\.1 surf:${pane}; 2`));
     fs.writeFileSync(path.join(s.there, "index.html"), "<title>Served</title>from the server");
     await type(win, "python3 -m http.server --bind 127.0.0.1 0\r");
     const port = +(await waitForText(win, /port (\d+)/)).match(/port (\d+)/)[1];
-    await win.waitForFunction((p) => window.__maeve.cur.ports.includes(p), port, { timeout: 15_000 });
+    await win.waitForFunction((p) => window.__maeve.cur.ports.some((x) => x.port === p && x.name === "http.server"), port, { timeout: 15_000 });
     assert.equal(await win.evaluate(() => window.__maeve.cur.focused.cwd()), s.there);
     // a page through the proxy, not from here: sshd's process is who connects
     await win.click(".ws-port");
     await win.waitForFunction(() => window.__maeve.cur.panes.find((p) => p.kind === "browser")?.title === "Served", null, { timeout: 15_000 });
     assert.match(await win.evaluate(() => window.__maeve.cur.panes.find((p) => p.kind === "browser").view.getAttribute("partition")), /^persist:ssh-box$/);
     await win.evaluate((id) => window.maeve.write(id, "\x03"), pane);
+
+    // its computer's load, named, and this one's beside it
+    await win.waitForFunction(() => /remote.*CPU.*(core|thread).*%.*This computer.*CPU \d+%/s.test(document.querySelector(".sys").textContent), null, { timeout: 15_000 });
+    assert.equal(await win.evaluate(() => document.querySelector(".ws-row.selected .ws-place").textContent), "⇅ box");
+    // Claude's hooks come through, and only what a server may say does
+    const there = (cmd) => win.evaluate(([id, c]) => window.maeve.write(id, `${c}\r`), [pane, cmd]);
+    const hook = (o) => there(`echo '${JSON.stringify(o)}' | maeve claude-hook`);
+    await there("bash -c 'exec -a claude sleep 60' &");
+    await hook({ hook_event_name: "Notification", session_id: "0b0b0b0b-1111-4222-8333-444444444444", message: "May I?", transcript_path: "/etc/passwd" });
+    await win.waitForFunction((id) => window.__maeve.panesById.get(id).status.claude?.value === "Needs input", pane, { timeout: 15_000 });
+    await hook({ hook_event_name: "Stop", session_id: "0b0b0b0b-1111-4222-8333-444444444444", last_assistant_message: "All done", transcript_path: "/etc/passwd" });
+    await win.waitForFunction((id) => window.__maeve.panesById.get(id).ws.note === "All done", pane);
+    assert.equal(await win.evaluate((id) => window.__maeve.panesById.get(id).claude, pane), "0b0b0b0b-1111-4222-8333-444444444444");
+    await hook({ hook_event_name: "SessionEnd", session_id: "0b0b0b0b-1111-4222-8333-444444444444", reason: "prompt_input_exit" });
+    await win.waitForFunction((id) => !window.__maeve.panesById.get(id).claude, pane);
+    await there("maeve set-status build passing; maeve new x; kill %1");
+    await win.waitForFunction((id) => window.__maeve.panesById.get(id).status.build?.value === "passing", pane, { timeout: 15_000 });
+    await win.waitForFunction((id) => /On a server, maeve has/.test(window.__maeve.panesById.get(id).text(200)), pane);
+    // its changes, and a branch in a folder of its own
+    await there("clear; git init -q repo && cd repo && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x && echo hi > new.txt; clear");
+    await win.waitForFunction((d) => window.__maeve.cur.panes[0].cwd() === d, path.join(s.there, "repo"), { timeout: 15_000 });
+    await win.evaluate(() => window.__maeve.reviewChanges());
+    await win.waitForSelector(".rv-name >> text=new.txt", { timeout: 15_000 });
+    await win.screenshot({ path: path.join(dirs.base, "review.png") });
+    await win.evaluate(() => window.__maeve.cur.panes.find((p) => p.kind === "review").hangup());
+    const tree = await win.evaluate(([d]) => window.__maeve.openWorktree("side", d, { parent: window.__maeve.cur, select: false }).then((r) => [r.path, r.ws.ssh]), [path.join(s.there, "repo")]);
+    assert.deepEqual(tree, [path.join(s.there, "repo.worktrees", "side"), "box"]);
+
+    // work goes there and back, uncommitted files too
+    const src = path.join(dirs.home, "code", "proj");
+    fs.mkdirSync(path.dirname(src));
+    execFileSync("sh", ["-c", `git init -q "$0" && cd "$0" && git checkout -q -b topic && echo 1 > a && echo secret > .env && echo .env > .gitignore && git add a .gitignore && git -c user.name=a -c user.email=a@b commit -qm x && echo 2 > a && echo new > b`, src]);
+    const sent = await win.evaluate((d) => window.maeve.sendWork(d, "box"), src);
+    assert.ok(sent.ok, sent.error);
+    assert.deepEqual(sent.ok, { path: path.join(s.there, "code", "proj"), branch: "topic" });
+    assert.deepEqual(["a", "b"].map((f) => fs.readFileSync(path.join(sent.ok.path, f), "utf8")), ["2\n", "new\n"]);
+    assert.ok(!fs.existsSync(path.join(sent.ok.path, ".env")));
+    assert.match(execFileSync("git", ["-C", sent.ok.path, "status", "--porcelain"], { encoding: "utf8" }), /^ M a\n\?\? b\n$/);
+    assert.match((await win.evaluate((d) => window.maeve.sendWork(d, "box"), src)).error, /changes that aren't committed/);
+    execFileSync("git", ["-C", sent.ok.path, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qam", "there"]);
+    const get = () => win.evaluate((d) => window.maeve.fetchWork(d, "box"), sent.ok.path);
+    assert.match((await get()).error, /changes that aren't committed/);
+    execFileSync("git", ["-C", src, "stash", "-qu"]);
+    assert.deepEqual((await get()).ok, { path: src, branch: "topic" });
+    assert.equal(execFileSync("git", ["-C", src, "log", "-1", "--format=%s"], { encoding: "utf8" }), "there\n");
+    assert.equal(fs.readFileSync(path.join(src, "b"), "utf8"), "new\n");
+    assert.equal(fs.readFileSync(path.join(src, ".env"), "utf8"), "secret\n");
 
     // a file goes there first
     const big = path.join(dirs.base, "a picture.png");

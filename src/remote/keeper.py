@@ -8,7 +8,7 @@
 # what was missed is sent again.
 import base64, codecs, errno, fcntl, json, os, re, select, signal, socket, struct, subprocess, sys, termios, time
 
-PROTOCOL = 1
+PROTOCOL = 2
 KEEP = 2 << 20      # output kept per terminal, in bytes
 QUEUE = 1 << 20     # a client this far behind makes the programs wait for it...
 STALLED = 20        # ...but only for so long, in seconds
@@ -33,10 +33,13 @@ class Pane:
         self.id, self.pid, self.fd, self.cwd, self.size = id, pid, fd, cwd, size
         self.kept, self.total, self.input = bytearray(), 0, bytearray()
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self.clients = set()
+        self.clients, self.said = set(), []
 
 
 panes, clients, ended, later = {}, {}, set(), []
+jobs = {}           # pid -> (what to do when it ends, its output, its errors, when it is too late)
+gpus = {"at": 0, "text": ""}
+BIN = os.path.join(DIR, "bin")
 
 
 def set_size(fd, cols, rows):
@@ -72,6 +75,9 @@ def op_spawn(c, m):
             os.chdir(cwd)
             env = {k: v for k, v in os.environ.items() if k not in ("MAEVE_REMOTE_DIR", "SSH_TTY")}
             env.update(TERM="xterm-256color", COLORTERM="truecolor", TERM_PROGRAM="maeve", PWD=cwd, SHELL=sh)
+            if os.path.exists(os.path.join(BIN, "maeve")):
+                env.update(MAEVE_SURFACE=m["id"], MAEVE_KEEPER=SOCK, PATH=BIN + ":" + env.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                           MAEVE_CLAUDE_SETTINGS=os.path.join(BIN, "claude-settings.json"))
             set_size(0, cols, rows)
             os.execve(sh, ["-" + os.path.basename(sh)], env)
         finally:
@@ -97,6 +103,9 @@ def op_attach(c, m):
     data = bytes(p.kept[(since if missed else start) - start:shown - start]).decode("utf-8", "replace")
     c.tell(ev="data", id=p.id, data=data, at=shown, replay=not missed)
     p.clients.add(c)
+    for s in p.said:
+        c.tell(**s)
+    p.said = []
     cols, rows = m.get("cols"), m.get("rows")
     if cols and rows and not missed:
         # full-screen programs draw themselves again when the size changes
@@ -135,7 +144,7 @@ def op_hangup(c, m):
 
 
 def op_hello(c, m):
-    c.tell(ev="hello", protocol=PROTOCOL, pid=os.getpid(), home=HOME, panes=sorted(panes), ended=sorted(ended))
+    c.tell(ev="hello", protocol=PROTOCOL, bin=BIN, pid=os.getpid(), home=HOME, panes=sorted(panes), ended=sorted(ended))
 
 
 def op_put(c, m):
@@ -155,6 +164,132 @@ def op_put(c, m):
     except OSError as e:
         c.puts.pop(m["n"], None)
         c.tell(ev="put", n=m["n"], error=str(e))
+
+
+def op_bin(c, m):
+    """Programs for the terminals' PATH: maeve, and claude with hooks."""
+    os.makedirs(BIN, 0o700, exist_ok=True)
+    for name, text in m["files"].items():
+        to = os.path.join(BIN, os.path.basename(name))
+        with open(to + ".new", "w") as f:
+            f.write(text)
+        os.chmod(to + ".new", 0o700)
+        os.replace(to + ".new", to)
+
+
+def op_said(c, m):
+    """From `maeve` in a terminal here (src/remote/maeve.py)."""
+    p = panes.get(m["id"])
+    if p:
+        s = dict({k: m[k] for k in ("event", "argv") if k in m}, ev="said", id=p.id, t=int(time.time() * 1000))
+        for other in p.clients:
+            other.tell(**s)
+        if not p.clients:
+            p.said = (p.said + [s])[-30:]
+    c.tell(ev="ok")
+
+
+def start(argv, then, cwd=None, env=None, limit=30):
+    import tempfile
+    out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    try:
+        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+    except OSError as e:
+        return then(127, b"", str(e).encode())
+    p.returncode = 0  # the main loop waits for it, not subprocess
+    jobs[p.pid] = (then, out, err, time.time() + limit)
+
+
+def finish(pid, status):
+    then, out, err, _ = jobs.pop(pid)
+    texts = []
+    for f in (out, err):
+        f.seek(0)
+        texts.append(f.read((8 << 20) + 1))
+        f.close()
+    then(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1, *texts)
+
+
+def op_exec(c, m):
+    def then(code, out, err):
+        if len(out) > 8 << 20:
+            code, out, err = 1, b"", b"too much output"
+        c.tell(ev="exec", n=m["n"], code=code, out=out.decode("utf-8", "replace"), err=err[-4000:].decode("utf-8", "replace"))
+    start(m["argv"], then, os.path.expanduser(m.get("cwd") or "~"), dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8"), m.get("limit") or 30)
+
+
+def number(name):
+    try:
+        with open(name) as f:
+            return float(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def temperature():
+    top = "/sys/class/hwmon"
+    try:
+        for h in os.listdir(top):
+            with open(os.path.join(top, h, "name")) as f:
+                if f.read().strip() in ("k10temp", "coretemp", "zenpower", "cpu_thermal"):
+                    return number(os.path.join(top, h, "temp1_input"))
+    except OSError:
+        pass
+    return None
+
+
+def op_sys(c, m):
+    """Counters since boot, per core: [busy, all]. The other side takes the difference."""
+    cores, mem, model, real = [], {}, "", set()
+    try:
+        with open("/proc/stat") as f:
+            for line in f:
+                x = line.split()
+                if x and re.match(r"cpu\d", x[0]):
+                    n = [int(v) for v in x[1:9]]
+                    cores.append([sum(n) - n[3] - n[4], sum(n)])
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":")
+                mem[k] = int(v.split()[0]) * 1024
+        with open("/proc/cpuinfo") as f:
+            info = f.read()
+            model = (re.search(r"model name\s*: (.*)", info) or [0, ""])[1]
+            for block in info.split("\n\n"):
+                core = re.search(r"^core id\s*:\s*(\d+)", block, re.M)
+                if core:
+                    real.add(((re.search(r"^physical id\s*:\s*(\d+)", block, re.M) or [0, "0"])[1], core[1]))
+    except (OSError, ValueError):
+        pass
+    if m.get("gpu") and time.time() - gpus["at"] > (4 if gpus["text"] else 60):
+        gpus["at"] = time.time()
+        start(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+              lambda code, out, err: gpus.update(text="" if code else out.decode("utf-8", "replace")), limit=10)
+    t = temperature()
+    c.tell(ev="sys", cores=cores, real=len(real) or None, model=model, total=mem.get("MemTotal"), free=mem.get("MemAvailable", mem.get("MemFree")),
+           temp=t and t / 1000, gpus=gpus["text"])
+
+
+def origin(d):
+    """The repository a folder is in: (its top, the origin's address, whether it has GitHub workflows)."""
+    while not os.path.exists(os.path.join(d, ".git")):
+        if d == os.path.dirname(d):
+            return None, None, False
+        d = os.path.dirname(d)
+    g = os.path.join(d, ".git")
+    url = None
+    try:
+        if os.path.isfile(g):  # a worktree: the config is in the main one
+            with open(g) as f:
+                g = os.path.join(d, f.read().strip()[len("gitdir: "):])
+            with open(os.path.join(g, "commondir")) as f:
+                g = os.path.join(g, f.read().strip())
+        with open(os.path.join(g, "config")) as f:
+            url = (re.search(r'\[remote "origin"\][^\[]*?\n\s*url\s*=\s*(\S+)', f.read()) or [0, None])[1]
+    except OSError:
+        pass
+    flows = os.path.join(d, ".github", "workflows")
+    return d, url, os.path.isdir(flows) and any(re.search(r"\.ya?ml$", f) for f in os.listdir(flows))
 
 
 def branch(d):
@@ -205,7 +340,7 @@ def op_info(c, m):
         mine = [p.pid]
         for pid in mine:
             mine += kids.get(pid, [])
-        ports = set()
+        ports = {}
         for pid in mine:
             if pid in line_of:
                 lines.append(line_of[pid][:2000])
@@ -213,19 +348,20 @@ def op_info(c, m):
                 for fd in os.listdir("/proc/%d/fd" % pid):
                     link = os.readlink("/proc/%d/fd/%s" % (pid, fd))
                     if link.startswith("socket:[") and link[8:-1] in listening:
-                        ports.add(listening[link[8:-1]])
+                        ports.setdefault(pid, []).append(listening[link[8:-1]])
             except OSError:
                 pass
         try:
             p.cwd = os.readlink("/proc/%d/cwd" % p.pid)
         except OSError:
             pass
-        out[p.id] = {"pid": p.pid, "cwd": p.cwd, "ports": sorted(ports), "branch": branch(p.cwd)}
+        out[p.id] = {"pid": p.pid, "cwd": p.cwd, "ports": ports, "branch": branch(p.cwd)}
+        out[p.id]["root"], out[p.id]["origin"], out[p.id]["flows"] = origin(p.cwd)
     c.tell(ev="info", ps="\n".join(lines), panes=out)
 
 
 OPS = {"hello": op_hello, "spawn": op_spawn, "attach": op_attach, "write": op_write, "resize": op_resize,
-       "hangup": op_hangup, "put": op_put, "info": op_info}
+       "hangup": op_hangup, "put": op_put, "info": op_info, "bin": op_bin, "said": op_said, "exec": op_exec, "sys": op_sys}
 
 
 def drop(c):
@@ -266,10 +402,6 @@ def read_pane(p):
     if not d:
         os.close(p.fd)
         del panes[p.id]
-        try:
-            os.waitpid(p.pid, os.WNOHANG)
-        except OSError:
-            pass
         for c in p.clients:
             c.tell(ev="exit", id=p.id)
         if not p.clients:
@@ -300,10 +432,19 @@ def keeper(server):
             break
         while True:  # shells that are gone
             try:
-                if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+                if pid == 0:
                     break
+                if pid in jobs:
+                    finish(pid, status)
             except OSError:
                 break
+        for pid, job in jobs.items():
+            if now > job[3]:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
         poll = select.poll()
         poll.register(server, select.POLLIN)
         by_fd = {}
@@ -313,7 +454,7 @@ def keeper(server):
             by_fd[p.fd] = p
             full = any(len(c.out) > QUEUE for c in p.clients)
             poll.register(p.fd, (0 if full else select.POLLIN) | (select.POLLOUT if p.input else 0))
-        for fd, ev in poll.poll(30 if later else 1000):
+        for fd, ev in poll.poll(30 if later or jobs else 1000):
             if fd == server.fileno():
                 conn = server.accept()[0]
                 conn.setblocking(False)

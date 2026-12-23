@@ -141,7 +141,7 @@ export class Pane {
     this.refit();
     if (!this.spawned) {
       this.spawned = true;
-      api.spawn({ paneId: this.id, ssh: this.ws.ssh, cwd: this.startCwd, run: this.run, cols: this.term.cols, rows: this.term.rows });
+      api.spawn({ paneId: this.id, ssh: this.ws.ssh, cwd: this.startCwd, run: this.run, claude: this.claude, cols: this.term.cols, rows: this.term.rows });
     }
   }
 

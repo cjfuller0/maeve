@@ -8,20 +8,25 @@ const KEEP = 180; // samples, enough for the widest sidebar
 const GIB = 2 ** 30;
 
 const pct = (x) => (x === null ? "–" : `${Math.round(x * 100)}%`);
+/** "8 cores · 16 threads" */
+function threads({ real, cores }) {
+  const n = (x, word) => `${x} ${word}${x === 1 ? "" : "s"}`;
+  return real && real !== cores.length ? `${n(real, "core")} · ${n(cores.length, "thread")}` : n(cores.length, "core");
+}
 const gb = (b) => (b / GIB >= 10 ? (b / GIB).toFixed(0) : (b / GIB).toFixed(1));
 
-export class SystemPanel {
-  constructor(root) {
-    this.root = root;
+/** What it keeps for one computer. host: null for this one. */
+class Machine {
+  constructor(host) {
+    this.host = host;
     this.data = null;
     this.cpu = [];
     this.gpu = new Map(); // "0 Name" -> samples
-    new ResizeObserver(() => this.draw()).observe(root);
   }
 
   update(d) {
     this.data = d;
-    push(this.cpu, d.cpu.load);
+    if (d.cpu.load !== null) push(this.cpu, d.cpu.load);
     const keys = new Set();
     (d.gpus || []).forEach((g, i) => {
       const k = `${i} ${g.name}`;
@@ -30,34 +35,77 @@ export class SystemPanel {
       push(this.gpu.get(k), g.load || 0);
     });
     for (const k of this.gpu.keys()) if (!keys.has(k)) this.gpu.delete(k);
+  }
+}
+
+/** The computer that the selected workspace runs on, in full; the others in a line each. */
+export class SystemPanel {
+  /** hosts(): the servers with workspaces, {name: connection state}; current(): the
+   * selected workspace's, null for this computer. */
+  constructor(root, { hosts = () => new Map(), current = () => null } = {}) {
+    Object.assign(this, { root, hosts, current });
+    this.here = new Machine(null);
+    this.there = new Map();
+    new ResizeObserver(() => this.draw()).observe(root);
+  }
+
+  update(d, host = null) {
+    if (host && !this.there.has(host)) this.there.set(host, new Machine(host));
+    (host ? this.there.get(host) : this.here).update(d);
     this.render();
   }
 
   render() {
-    const d = this.data;
-    if (!d) return;
+    if (this.root.hidden || !this.here.data) return;
     this.graphs = [];
-    const cores = d.cpu.cores;
+    const hosts = this.hosts();
+    for (const h of this.there.keys()) if (!hosts.has(h)) this.there.delete(h);
+    const all = [this.here, ...[...hosts.keys()].map((h) => this.there.get(h) || new Machine(h))];
+    const main = all.find((m) => m.host === this.current()) || this.here;
+    this.root.replaceChildren(...this.full(main, hosts.get(main.host)), ...all.filter((m) => m !== main).map((m) => this.line(m, hosts.get(m.host))));
+    this.draw();
+  }
+
+  name(m) {
+    return el(`div.sys-machine${m.host ? ".remote" : ""}`, { title: m.host ? `${m.host}, over ssh` : "The computer Maeve runs on" },
+      el("span.sys-place", { text: m.host ? "⇅" : "⌂" }), el("span.sys-host", { text: m.host || "This computer" }), m.host ? el("span.sys-kind", { text: "remote" }) : null);
+  }
+
+  /** One line for a computer that isn't in view. */
+  line(m, link) {
+    const d = m.data;
+    const up = !m.host || link === "connected";
+    return el("div.sys-line", this.name(m),
+      el("span.sys-brief", { text: !up ? "not connected" : !d || d.cpu.load === null ? "…" : `CPU ${pct(d.cpu.load)}${d.mem ? ` · Mem ${pct(d.mem.used / d.mem.total)}` : ""}`,
+        title: up && d ? `${threads(d.cpu)}${d.mem ? `, ${gb(d.mem.used)} of ${gb(d.mem.total)} GB in use` : ""}` : "" }));
+  }
+
+  full(m, link) {
+    const d = m.data;
+    if (m.host && link !== "connected") return [this.name(m), el("div.sys-none", { text: "Not connected" })];
+    if (!d) return [this.name(m), el("div.sys-none", { text: "…" })];
+    if (d.cpu.load === null) return [this.name(m), el("div.sys-none", { text: "Its load can't be read" })];
+    const { cores } = d.cpu;
     const parts = [
-      this.head("CPU", "", d.cpu.load, d.cpu.temp, `${d.cpu.model}, ${cores.length} threads`),
-      this.graph(this.cpu, "CPU load over the last few minutes"),
+      this.name(m),
+      this.head("CPU", threads(d.cpu), d.cpu.load, d.cpu.temp, `${d.cpu.model}, ${threads(d.cpu)}`),
+      this.graph(m.cpu, "CPU load over the last few minutes"),
       el("div.sys-cores", { role: "img", "aria-label": `Load per thread: ${cores.map(pct).join(", ")}`, title: cores.map((c, i) => `${i}: ${pct(c)}`).join("   ") },
         cores.map((c) => el("span", el("i", { style: { height: `${Math.max(6, c * 100)}%`, background: heat(c) } })))),
-      this.meter("Mem", d.mem.used, d.mem.total),
-    ];
+      d.mem ? this.meter("Mem", d.mem.used, d.mem.total) : null,
+    ].filter(Boolean);
     if (d.gpus) {
       const what = d.models.join(", ");
       d.gpus.forEach((g, i) => parts.push(el("div.sys-gpu",
         this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
-        this.graph(this.gpu.get(`${i} ${g.name}`), `${g.name} load over the last few minutes`),
+        this.graph(m.gpu.get(`${i} ${g.name}`), `${g.name} load over the last few minutes`),
         g.memUsed === null ? null : this.meter(g.memTotal ? "VRAM" : "Mem", g.memUsed, g.memTotal))));
       if (!d.gpus.length) {
         parts.push(el("div.sys-gpu", el("div.sys-head", el("span.sys-title", { text: "GPU" }), el("span.sys-what", { text: what })),
           el("div.sys-none", { text: "This computer's GPU can't be read" })));
       }
     }
-    this.root.replaceChildren(...parts);
-    this.draw();
+    return parts;
   }
 
   head(name, what, load, temp, title) {

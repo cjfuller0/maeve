@@ -2,6 +2,7 @@
 // CLI and agent hooks talk to, process probes, usage collection and saving the session.
 // The renderer owns the layout and sidebar state.
 "use strict";
+const { execFile } = require("child_process");
 const { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, globalShortcut, nativeTheme, shell: eshell, screen } = require("electron");
 const fs = require("fs");
 const net = require("net");
@@ -13,7 +14,8 @@ const { validSid } = require("../shared/claude-session");
 const procinfo = require("./procinfo");
 const shellInt = require("./shell");
 const session = require("./session");
-const { gitInfo, PRCache, prLabel } = require("./git");
+const { gitInfo, githubRepo, PRCache, prLabel } = require("./git");
+const { claudeMessages } = require("../cli/maeve");
 const { CICache } = require("./ci");
 const { Usage } = require("./usage");
 const { Ptys } = require("./ptys");
@@ -21,6 +23,7 @@ const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
 const browser = require("./browser");
 const review = require("./review");
+const handoff = require("./handoff");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
@@ -88,6 +91,7 @@ let savedOnQuit = false;
 const ptys = new Ptys({ dir: path.join(RUNTIME_DIR, "terminals") });
 // and those of ssh workspaces, in one on their server
 const remotes = new Remotes(() => ({
+  dir: RUNTIME_DIR,
   ssh: process.env.MAEVE_SSH || "ssh",
   env: { SSH_ASKPASS: ASKPASS, SSH_ASKPASS_REQUIRE: "force", DISPLAY: process.env.DISPLAY || ":0", MAEVE_SOCKET: SOCK },
 }));
@@ -230,7 +234,7 @@ function onMessage(msg) {
     sendUsage();
     return;
   }
-  if (msg.cmd === "claude-session") msg.transcript = claude.hasTranscript(msg.session_id);
+  if (msg.cmd === "claude-session") msg.transcript = msg.remote ? !!msg.transcript : claude.hasTranscript(msg.session_id);
   send("sock:message", msg);
 }
 
@@ -331,9 +335,9 @@ function writeSession(data) {
 }
 
 // ---------------------------------------------------------------- ptys
-function spawnPane({ paneId, cwd, run, cols, rows, ssh }) {
+function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
   if (ssh) {
-    if (validHost(ssh)) remotes.open(ssh, { id: paneId, cwd, run, cols, rows });
+    if (validHost(ssh)) remotes.open(ssh, { id: paneId, cwd, run, cols, rows, claude: sid });
     else send("pty:data", paneId, `\r\nmaeve: "${ssh}" is not a host for ssh\r\n`);
     return;
   }
@@ -366,6 +370,8 @@ function wirePtys() {
   remotes.on("started", (id, info) => send("pty:started", id, info));
   remotes.on("exit", (id) => !quitting && send("pty:exit", id));
   remotes.on("info", onRemoteInfo);
+  remotes.on("said", onRemoteSaid);
+  remotes.on("sys", (host, data) => send("system:host", host, data));
   remotes.on("state", async (host, state, h) => {
     if (state.state === "connected" && proxied.has(host)) await browser.through(host, h.proxy);
     send("remote:state", host, state);
@@ -394,13 +400,31 @@ function describe(pid, table) {
   return { desc, info: { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors] } };
 }
 
+/** What a program on a server says about its own terminal: Claude's hooks, and the few
+ * commands that only show something. A server gets no other say here: not another
+ * terminal, not a file, and nothing that runs. */
+const MAY_SAY = new Set(["notify", "set-status", "clear-status", "set-progress", "clear-progress", "log"]);
+function onRemoteSaid({ id, event, argv }) {
+  if (event && typeof event === "object") {
+    for (const m of claudeMessages(event, id)) onMessage(m.cmd === "claude-session" ? { ...m, transcript: !!event.maeve_transcript, remote: true } : m);
+  } else if (Array.isArray(argv) && argv.every((a) => typeof a === "string") && MAY_SAY.has(argv[0]) && !argv.some((a) => /^--(surface|socket)\b/.test(a))) {
+    execFile(path.join(BIN_DIR, "maeve"), argv, { timeout: 5000, env: { PATH: process.env.PATH, HOME, MAEVE_SOCKET: SOCK, MAEVE_SURFACE: id } }, () => {});
+  }
+}
+
 function onRemoteInfo({ ps, panes }) {
   if (quitting) return;
   const table = procinfo.parsePs(ps);
   const out = { __git: {} };
   for (const [id, p] of Object.entries(panes)) {
-    out[id] = { ...describe(p.pid, table).info, cwd: p.cwd, ports: p.ports };
-    out.__git[id] = p.branch ? { branch: p.branch, pr: null, ci: null } : null;
+    out[id] = { ...describe(p.pid, table).info, cwd: p.cwd, ports: procinfo.servers(Object.keys(p.ports), table, (pid) => p.ports[pid]) };
+    // GitHub is asked from here, where gh is signed in
+    const repo = githubRepo(p.origin);
+    out.__git[id] = p.branch ? {
+      branch: p.branch,
+      pr: repo && settings.values["show-git"] ? prLabel(prs.get(null, p.branch, repo)) : null,
+      ci: repo && p.flows && settings.values["show-ci"] ? ci.get(null, p.branch, repo) : null,
+    } : null;
     remoteVendors.set(id, out[id].vendors);
   }
   send("procs", out);
@@ -437,9 +461,7 @@ async function tick() {
     const inherited = new Set(own.flatMap((pid) => ports.get(pid) || []));
     gitByPane = {};
     for (const [id] of shells) {
-      const ps = new Set();
-      for (const d of mine[id]) for (const port of ports.get(d) || []) if (!inherited.has(port)) ps.add(port);
-      panes[id].ports = [...ps].sort((a, b) => a - b);
+      panes[id].ports = procinfo.servers(mine[id], table, (d) => ports.get(d), inherited);
       if (panes[id].cwd) {
         const gi = gitInfo(panes[id].cwd);
         gitByPane[id] = gi ? { branch: gi.branch, 
@@ -464,6 +486,7 @@ async function sendSystem() {
   const { "show-system": show, "show-gpu": gpu } = settings.values;
   if (!show || sampling || quitting || !win || win.isDestroyed() || win.isMinimized()) return;
   sampling = true;
+  remotes.askSys(gpu !== "never");
   try {
     const models = gpu === "never" ? [] : localModels(await procinfo.psTable());
     send("system", { ...await monitor.sample({ gpu: gpu === "always" || models.length > 0 }), models });
@@ -717,8 +740,10 @@ function wireIpc() {
       return { error: e.message };
     }
   };
-  ipcMain.handle("git:changes", outcome((dir, since) => review.changes(String(dir), since)));
-  ipcMain.handle("git:worktree", outcome((dir, branch) => review.worktree(String(dir), String(branch))));
+  ipcMain.handle("git:changes", outcome((dir, since, host) => review.changes(String(dir), since, host ? remotes.host(host) : null)));
+  ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null)));
+  ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
+  ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
   ipcMain.handle("commands:custom", (_e, dir) => review.customCommands(path.join(path.dirname(SETTINGS_FILE), "commands"), dir));
   ipcMain.on("command:run", (_e, cmd) => runCommand(cmd));
   ipcMain.on("theme:bg", (_e, color) => {

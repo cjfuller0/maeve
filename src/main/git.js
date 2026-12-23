@@ -38,13 +38,14 @@ class PRCache {
     this.pending = new Set();
   }
 
-  get(root, branch) {
-    if (!this.gh || !root || !branch || branch === "main" || branch === "master") return null;
-    const key = `${root}\0${branch}`;
+  /** repo: "owner/name", for a repository that isn't on this computer. */
+  get(root, branch, repo = null) {
+    if (!this.gh || !(root || repo) || !branch || branch === "main" || branch === "master") return null;
+    const key = `${repo || root}\0${branch}`;
     const hit = this.cache.get(key);
     if ((!hit || Date.now() - hit.t > this.ttl) && !this.pending.has(key)) {
       this.pending.add(key);
-      execFile(this.gh, ["pr", "view", branch, "--json", "number,state,isDraft"], { cwd: root, timeout: 20_000 },
+      execFile(this.gh, ["pr", "view", ...(repo ? ["--repo", repo] : []), "--json", "number,state,isDraft", "--", branch], { cwd: repo ? undefined : root, timeout: 20_000 },
         (err, stdout) => {
           let info = null;
           if (!err) {
@@ -69,4 +70,10 @@ function prLabel(info) {
   return `#${info.number} ${state}`;
 }
 
-module.exports = { gitInfo, PRCache, prLabel };
+/** "owner/name" from a GitHub address, or null. */
+function githubRepo(url) {
+  const m = String(url || "").match(/^(?:https:\/\/(?:[^@/\s]+@)?|ssh:\/\/git@|git@)github\.com[:/]([\w-][\w.-]*\/[\w.-]+?)(?:\.git)?\/?$/);
+  return m ? m[1] : null;
+}
+
+module.exports = { githubRepo, gitInfo, PRCache, prLabel };

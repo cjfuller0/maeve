@@ -78,7 +78,6 @@ const COMMANDS = {
 
   async worktree(app, m) {
     const from = app.panesById.get(m.from)?.ws;
-    if (from?.ssh) throw new Error("not on a server: use git worktree there");
     const { ws, path } = await app.openWorktree(m.branch, m.cwd, { parent: from || null, run: m.run, select: !m.background });
     return { pane: ws.panes[0].id, path };
   },

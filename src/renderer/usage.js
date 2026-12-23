@@ -54,7 +54,8 @@ export class UsagePanel {
     const share = known.some((v) => total && d.vendors[v].total === total) ? null
       : (v) => (total ? d.vendors[v].total / total : 0);
     root.append(el("div.usage-head",
-      el("span.usage-title", { text: "Usage" }),
+      el("span.usage-title", { text: "Usage", title: "Tokens are counted from this computer's logs. The limits below are your whole account's, servers included" }),
+
       el("span.usage-periods", { role: "group", "aria-label": "Period" }, Object.keys(PERIOD_WORDS).map((p) => el(`button${p === d.period ? ".on" : ""}`, {
         text: p, title: `The last ${PERIOD_WORDS[p]}`, "aria-pressed": String(p === d.period), on: { click: () => this.opts.setPeriod(p) },
       }))),
@@ -63,6 +64,7 @@ export class UsagePanel {
         text: this.table ? "Chart" : "Table",
         on: { click: () => { this.table = !this.table; this.render(); } },
       }) : null));
+    if (this.opts.remote?.()) root.append(el("div.usage-here", { text: "Tokens: this computer · Limits: whole account", title: "What agents use on servers isn't in the token counts, but it is in the limits" }));
     if (!shown.length) {
       root.append(el("div.usage-empty", { text: "No coding agents found" }));
       return;

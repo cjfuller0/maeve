@@ -6,8 +6,15 @@ const path = require("path");
 
 const MAX = 6 << 20;
 
+/** The same for a server, by its Host (remote.js). */
+const overThere = (host) => async (cwd, ...args) => {
+  const r = await host.exec(["git", "-c", "core.quotepath=off", ...args], { cwd });
+  if (r.code) throw new Error(r.code === 127 ? "git is not installed there, or the folder is gone" : r.err.trim().replace(/^fatal: /, "") || `git failed (${r.code})`);
+  return r.out;
+};
+
 /** Runs git; resolves to its output, or rejects with what it said. */
-function git(cwd, ...args) {
+function here(cwd, ...args) {
   return new Promise((resolve, reject) => {
     // no optional locks: an agent's own git commands must not find the index locked
     execFile("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: MAX, timeout: 20_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
@@ -20,7 +27,7 @@ function git(cwd, ...args) {
 }
 
 /** Where the branch left the main one, or null. */
-async function forkPoint(root) {
+async function forkPoint(root, git) {
   const main = await git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").then((s) => s.trim()).catch(() => null);
   for (const b of [main, "origin/main", "origin/master", "main", "master"].filter(Boolean)) {
     const base = await git(root, "merge-base", "HEAD", b).catch(() => null);
@@ -46,19 +53,25 @@ function asNew(root, file) {
 }
 
 /** The changes in dir's repository. since: "commit" (not committed yet) or "branch". */
-async function changes(dir, since) {
+async function changes(dir, since, there = null) {
+  const git = there ? overThere(there) : here;
   const root = (await git(dir, "rev-parse", "--show-toplevel")).trim();
   const head = await git(root, "rev-parse", "--verify", "-q", "HEAD").then((s) => s.trim()).catch(() => null);
-  const fork = since === "branch" && head ? await forkPoint(root) : null;
+  const fork = since === "branch" && head ? await forkPoint(root, git) : null;
   if (since === "branch" && !fork) throw new Error("There is no main branch to compare with");
   const against = fork?.base || head || "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // the empty tree
   const text = await git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", against, "--");
   const fresh = (await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean);
+  if (there && fresh.length) {
+    const { out } = await there.exec(["sh", "-c", 'for f; do git -c core.quotepath=off diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$f"; done', "sh", ...fresh.slice(0, 300)], { cwd: root });
+    return { root, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + out };
+  }
   return { root, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + fresh.slice(0, 300).map((f) => asNew(root, f)).join("") };
 }
 
 /** A folder with branch checked out, next to the repository; made if there is none. */
-async function worktree(dir, branch) {
+async function worktree(dir, branch, there = null) {
+  const git = there ? overThere(there) : here;
   await git(dir, "check-ref-format", "--branch", branch).catch(() => { throw new Error(`"${branch}" can't be a branch's name`); });
   const list = (await git(dir, "worktree", "list", "--porcelain")).trim().split("\n\n").map((b) => ({
     dir: b.match(/^worktree (.*)$/m)?.[1], branch: b.match(/^branch refs\/heads\/(.*)$/m)?.[1],
