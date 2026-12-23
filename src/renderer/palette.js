@@ -60,12 +60,11 @@ export class Palette {
     const root = this.root;
     const own = await api.customCommands(ws?.ssh ? null : ws?.focused?.cwd());
     if (this.root !== root) return;
-    const [saved, tmux] = await Promise.all([api.layouts(ws?.focused?.cwd()), api.tmuxSessions(ws?.ssh || null)]);
+    const tmux = await api.tmuxSessions(ws?.ssh || null);
     if (this.root !== root) return;
     items.push(...[...(app.archived || [])].reverse().map((a) => ({ name: `Open archived: ${a.name}`, hint: new Date(a.t).toLocaleDateString(), go: () => app.unarchive(a) })));
     const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
     items.push(
-      ...saved.map((l) => ({ name: `Open layout: ${l.name}`, hint: l.from === "yours" ? "layout" : l.from, go: () => app.openLayout(l.name, { ssh: ws?.ssh }).catch((e) => app.notify(ws.focused, "", e.message)) })),
       ...tmux.map((t) => ({ name: `Attach tmux session: ${t.name}`, hint: `${t.windows} window${t.windows === 1 ? "" : "s"}${t.attached ? ", attached" : ""}`, go: () => ws.newTab({ run: `TMUX= tmux attach -t ${q(`=${t.name}`)}` }) })),
     );
     // the command itself shows: a project's file is not the user's own

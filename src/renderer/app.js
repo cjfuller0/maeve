@@ -32,7 +32,6 @@ import { same } from "../shared/settings.js";
 import { editorCommand } from "../shared/editor.js";
 
 const api = window.maeve;
-const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
 
 class Group {
   constructor(name, color = "blue", collapsed = false) {
@@ -675,7 +674,6 @@ class App {
         ],
       },
       null,
-      ws.ssh ? { id: "back", label: "Bring Back to This Computer…" } : { id: "send", label: "Continue on a Server…" },
       ...(this.failingTests(ws) ? [{ id: "tests", label: "Forget the Failing Tests" }] : []),
       ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
@@ -705,8 +703,6 @@ class App {
     else if (id.startsWith("window:")) this.moveToWindow(ws, id === "window:" ? null : +id.slice(7));
     else if (id.startsWith("group:")) this.placeWs(ws, { group: this.groups[+id.slice(6)] });
     else if (id === "read") ws.panes.forEach((p) => this.markRead(p));
-    else if (id === "send") this.continueOnServer(ws);
-    else if (id === "back") this.bringBack(ws);
     else if (id === "tests") {
       ws.testsForgotten = Date.now();
       this.refresh(true);
@@ -790,7 +786,7 @@ class App {
   }
 
   // ------------------------------------------------------------ notifications
-  /** For `maeve events`, and automations. */
+  /** For `maeve events`. */
   tell(event, p, more = {}) {
     api.event({ event, workspace: p?.ws?.displayName(), pane: p?.id, ...more });
   }
@@ -940,16 +936,6 @@ class App {
         break;
       case "clear-progress":
         if (p) p.ws.progress = null;
-        break;
-      case "log":
-        if (p) {
-          const level = LOG_LEVELS.includes(msg.level) ? msg.level : "info";
-          p.ws.logs.push({ level, source: String(msg.source || ""), message: String(msg.message || ""), t: Date.now() });
-          p.ws.logs.splice(0, p.ws.logs.length - 100);
-        }
-        break;
-      case "clear-log":
-        if (p) p.ws.logs = [];
         break;
       case "theme":
         this.themeMessage(msg);
@@ -1167,8 +1153,6 @@ class App {
       "new-window": () => api.moveToWindow(null, null),
       "to-new-window": () => this.cur && this.moveToWindow(this.cur),
       "new-local-workspace": () => this.newLocalWorkspace(),
-      "continue-on-server": () => this.continueOnServer(),
-      "bring-back": () => this.bringBack(),
       "new-child-workspace": () => this.newWorkspace({ parent: ws }),
       "indent-workspace": () => ws && this.indent(ws),
       "outdent-workspace": () => ws && this.outdent(ws),
@@ -1207,7 +1191,6 @@ class App {
       },
       "open-files": () => this.openFiles(),
       "find-in-files": () => this.openFiles({ find: true }),
-      "save-layout": () => this.saveLayout(),
       "toggle-unread": () => p && this.toggleUnread(p),
       "archive-workspace": () => this.cur && this.archive(this.cur),
       "mark-all-read": () => this.allWs().forEach((w) => w.panes.forEach((x) => this.markRead(x))),
@@ -1343,10 +1326,6 @@ class App {
     this.statusColours = readStatusColours(s["status-colours"]).map || {};
     document.body.classList.toggle("no-top", !s["show-top-bar"]);
     const css = document.documentElement.style;
-    for (const [name, value] of [["--divider", s["divider-colour"] && resolveColor(s["divider-colour"])], ["--divider-w", `${s["divider-width"]}px`]]) {
-      if (value) css.setProperty(name, value);
-      else css.removeProperty(name);
-    }
     this.seeThrough = s["background-opacity"] < 100;
     document.body.classList.toggle("see-through", this.seeThrough);
     css.setProperty("--opacity", `${s["background-opacity"]}%`);
@@ -1561,32 +1540,6 @@ class App {
     this.newWorkspace({ ssh: null, cwd: this.cur?.ssh ? this.env.home : undefined });
   }
 
-  /** Work in this repository, on a server from now on. The workspace here stays. */
-  async continueOnServer(ws = this.cur) {
-    if (!ws) return;
-    if (ws.ssh) return this.notify(ws.focused, "", `This workspace is on ${ws.ssh} already`);
-    let text = "Sends this branch and what isn't committed yet, new files included, to the same folder on the server. Files that git ignores stay here.";
-    for (;;) {
-      const host = (await ask({ title: "Continue on a server", text, input: true, placeholder: "user@host, or a name from ~/.ssh/config", ok: "Send", suggest: await this.knownHosts() }))?.trim();
-      if (!host) return;
-      const r = await api.sendWork(ws.focused.cwd(), host);
-      if (r.ok) return this.newWorkspace({ ssh: host, cwd: r.ok.path, name: ws.name, parent: ws });
-      text = `That didn't work: ${r.error}`;
-    }
-  }
-
-  async bringBack(ws = this.cur) {
-    if (!ws) return;
-    if (!ws.ssh) return this.notify(ws.focused, "", "This workspace is on this computer already");
-    const ok = await ask({ title: "Bring this back?", text: `Gets the branch, and what isn't committed yet, from ${ws.ssh} into the same folder here. Nothing here is overwritten, and what runs there goes on.`, ok: "Bring back" });
-    if (!ok) return;
-    const r = await api.fetchWork(ws.focused.cwd(), ws.ssh);
-    if (r.error) return this.notify(ws.focused, "", `Couldn't bring it back: ${r.error}`);
-    const here = this.allWs().find((x) => !x.ssh && x.panes.some((p) => p.cwd() === r.ok.path));
-    if (here) this.select(here);
-    else this.newWorkspace({ ssh: null, cwd: r.ok.path, root: true, group: ws.group });
-  }
-
   async newSshWorkspace() {
     const ssh = await ask({
       title: "New SSH workspace", text: "Its terminals keep running on the server, even while you aren't connected.",
@@ -1664,11 +1617,11 @@ class App {
 
   async unarchive(a) {
     this.archived = this.archived.filter((x) => x !== a);
-    await this.bringBack(a);
+    await this.putBack(a);
   }
 
   /** A workspace that was put away, with its agents' conversations. */
-  async bringBack({ data, group }) {
+  async putBack({ data, group }) {
     const leaves = [];
     eachLeaf(data.layout, (n) => leaves.push(n));
     // on a server the server resumes them
@@ -1681,7 +1634,7 @@ class App {
   async reopen() {
     const c = this.closed?.pop();
     if (!c) return;
-    if (c.data) return this.bringBack(c);
+    if (c.data) return this.putBack(c);
     const { leaf, looks } = c;
     // an agent's session: on a server the server resumes it
     if (!looks.ssh && (leaf.claude || leaf.codex)) leaf.run = await api.resumeCommand(leaf);
@@ -1723,28 +1676,6 @@ class App {
     };
     const timer = setTimeout(done, 3000);
     window.addEventListener("keydown", key, true);
-  }
-
-  // ---- saved layouts
-  async saveLayout(ws = this.cur) {
-    if (!ws) return;
-    const name = await ask({ title: "Save layout", text: "The tabs and splits of this workspace, with the agents and commands running in them now. Open it from the command palette, in any folder.", input: true, value: ws.name || "", ok: "Save" });
-    if (!name) return;
-    const r = await api.saveLayout(name.trim(), ws.serialize(true), ws.focused.cwd());
-    if (r.error) this.notify(ws.focused, "", `Couldn't save the layout: ${r.error}`);
-  }
-
-  async openLayout(name, { cwd = this.cur?.focused?.cwd() || this.env.home, ssh = null, select = true, confirmed = false } = {}) {
-    const r = await api.loadLayout(name, cwd);
-    if (r.error) throw new Error(r.error);
-    // a project's layout is someone else's commands
-    if (!confirmed && r.ok.from !== "yours" && r.ok.commands.length && !await ask({ title: `Open "${name}" from ${r.ok.from}?`, text: `It runs:\n${r.ok.commands.join("\n")}`, ok: "Open" })) return null;
-    const ws = this.addWs(new Workspace(this, { layout: r.ok.layout, name, ssh }), this.cur?.group || this.groups[0], { after: this.cur && !this.cur.parent ? this.cur : null });
-    if (select) this.select(ws);
-    else this.mountWs(ws);
-    this.refresh();
-    this.saveSoon();
-    return ws;
   }
 
   /** A link that was clicked: where the settings say, or with Shift the other place. */
@@ -2029,7 +1960,6 @@ class App {
         prog = { value: osc.pct / 100, label: "" };
       }
     }
-    const lastLog = ws.logs[ws.logs.length - 1];
     const row = el(`div.ws-row${ws === this.cur ? ".selected" : ""}${depth ? ".child" : ""}${last ? ".last" : ""}`, {
       draggable: !editing ? "true" : null,
       style: {
@@ -2116,10 +2046,6 @@ class App {
       el(`div.bar${hint === 2 ? ".error" : hint === 4 ? ".paused" : hint === 3 ? ".busy" : ""}`,
         el("div.fill", { style: { width: `${Math.max(0, Math.min(1, prog.value)) * 100}%` } })),
       prog.label ? el("div.plabel", { text: prog.label }) : null) : null,
-    lastLog ? el(`div.ws-log.log-${lastLog.level}`, {
-      text: lastLog.source ? `${lastLog.source}: ${lastLog.message}` : lastLog.message,
-      title: ws.logs.slice(-10).map((x) => `${ago(x.t)}  [${x.level}] ${x.source ? `${x.source}: ` : ""}${x.message}`).join("\n"),
-    }) : null,
     ws.note && ws.unread ? el("div.ws-note", { text: ws.note }) : null);
     return row;
   }

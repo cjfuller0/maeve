@@ -53,7 +53,7 @@ export function findPane(app, ref) {
 const describe = (p) => ({
   pane: p.id, workspace: p.ws.displayName(), group: p.ws.group.name, cwd: p.cwd(), agent: p.vendors[0] || null, command: p.kind || p.fg || null,
   ...(p.kind === "browser" ? { url: p.url, title: p.title } : {}),
-  title: p.title || "", ws: p.ws.id, tab: p.ws.tabs.indexOf(p.ws.tabOf(p)), cols: p.term?.cols || 0, rows: p.term?.rows || 0, guestOk: !p.kind && !p.ws.ssh,
+  title: p.title || "", ws: p.ws.id, tab: p.ws.tabs.indexOf(p.ws.tabOf(p)), cols: p.term?.cols || 0, rows: p.term?.rows || 0,
   state: paneState(p), status: Object.values(p.status)[0]?.value || null,
   question: p.asking && { text: p.asking.question?.text || p.asking.text, options: p.asking.question?.options.map((o) => o.label) || [] }, focused: p.ws.app.cur === p.ws && p.ws.focused === p,
 });
@@ -94,7 +94,6 @@ const COMMANDS = {
     if (!p.term) throw new Error(`that is a ${p.kind} pane, not a terminal${p.kind === "browser" ? " (see: maeve browser)" : ""}`);
     p.sentAt = Date.now();
     if (m.keys) for (const k of m.keys.map(keyBytes)) p.input(k);
-    if (m.raw) p.input(m.raw);
     if (m.text) p.term.paste(m.text);
     if (m.enter) {
       await sleep(150); // agents take an Enter that comes with a paste as part of it
@@ -171,12 +170,11 @@ const COMMANDS = {
     return { text: r.ok ?? "" };
   },
 
-  /** Change a pane's place or size: zoom, swap, move, resize, title. */
+  /** Change a pane's place or size: zoom, swap, move, resize. */
   pane(app, m) {
     const p = findPane(app, m.pane);
     const { ws } = p;
     if (m.op === "zoom") ws.zoom(p);
-    else if (m.op === "title") p.name = m.name || null;
     else if (m.op === "swap") {
       const q = findPane(app, m.with);
       if (q.ws !== ws) throw new Error("they are in different workspaces: use maeve move");
@@ -188,7 +186,7 @@ const COMMANDS = {
       const d = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[m.way];
       if (!d) throw new Error("which way? left, right, up or down");
       ws.resize(p, ...d, (m.by || 5) / 100);
-    } else if (m.op === "size") ws.setShare(p, m.width, m.height);
+    }
     app.refreshSoon();
     return {};
   },
@@ -220,18 +218,6 @@ const COMMANDS = {
     return { pane: m.dir ? app.openFiles({ ws }).id : app.openFile(m.file, m.line, ws).id };
   },
 
-  async layouts(app, m) {
-    if (m.op === "list") return window.maeve.layouts(m.cwd);
-    if (m.op === "save") {
-      const { ws } = findPane(app, m.pane);
-      const r = await window.maeve.saveLayout(m.name, ws.serialize(true), ws.focused.cwd());
-      if (r.error) throw new Error(r.error);
-      return { file: r.ok };
-    }
-    const ws = await app.openLayout(m.name, { cwd: m.cwd, select: !m.background });
-    return { pane: ws?.panes[0].id || null };
-  },
-
   resume(app, m) {
     findPane(app, m.pane).resume = m.run || null;
     app.saveSoon();
@@ -240,7 +226,7 @@ const COMMANDS = {
 
   layout(app, m) {
     const { ws } = findPane(app, m.pane);
-    ws.arrange(m.how, m.ratio);
+    ws.arrange(m.how);
     return {};
   },
 

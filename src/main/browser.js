@@ -80,7 +80,7 @@ function guard(win, own = () => ({}), signIn = async () => null) {
 const states = new Map(); // webContents id -> {log, refs, attached}
 
 function watch(wc) {
-  const st = { log: [], refs: new Map(), net: [], answer: { accept: false }, dialog: "" };
+  const st = { log: [], refs: new Map() };
   states.set(wc.id, st);
   const add = (level, text) => {
     st.log.push({ level, text: String(text).slice(0, 4000), t: Date.now() });
@@ -95,19 +95,6 @@ function watch(wc) {
 async function cdp(wc, method, params = {}) {
   if (!wc.debugger.isAttached()) {
     wc.debugger.attach("1.3");
-    const st = states.get(wc.id);
-    const open = new Map();
-    wc.debugger.on("message", (_e, method, p) => {
-      if (method === "Network.requestWillBeSent") open.set(p.requestId, { url: p.request.url.slice(0, 500), method: p.request.method, type: p.type || "Other", t: p.timestamp });
-      else if (/^Network\.(responseReceived|loadingFailed)$/.test(method)) {
-        const r = open.get(p.requestId);
-        if (!r) return;
-        open.delete(p.requestId);
-        st.net.push({ ...r, status: p.response?.status, error: p.errorText, ms: Math.round((p.timestamp - r.t) * 1000) });
-        if (st.net.length > 300) st.net.shift();
-      }
-    });
-    await wc.debugger.sendCommand("Network.enable");
     // typing needs a page that thinks it has the focus; the user's is somewhere else
     await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   }
@@ -162,12 +149,12 @@ async function target(wc, st, ref) {
   return (await cdp(wc, "DOM.describeNode", { nodeId })).node.backendNodeId;
 }
 
-async function click(wc, backendNodeId, clickCount = 1) {
+async function click(wc, backendNodeId) {
   await cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
   const { quads } = await cdp(wc, "DOM.getContentQuads", { backendNodeId });
   const q = quads.find(([x0, y0, x1, y1, x2, y2]) => Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) > 1);
   if (!q) throw new Error("it isn't visible");
-  const at = { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4, button: "left", clickCount };
+  const at = { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4, button: "left", clickCount: 1 };
   await cdp(wc, "Input.dispatchMouseEvent", { ...at, type: "mouseMoved", button: "none" });
   await cdp(wc, "Input.dispatchMouseEvent", { ...at, type: "mousePressed" });
   await cdp(wc, "Input.dispatchMouseEvent", { ...at, type: "mouseReleased" });
@@ -221,10 +208,6 @@ const GET = {
   text: "function () { return this.innerText ?? this.textContent }", html: "function () { return this.outerHTML }", value: "function () { return this.value ?? '' }",
   attr: "function (n) { return this.getAttribute(n) ?? '' }", box: "function () { const r = this.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(' ') }",
 };
-const IS = {
-  visible: "function () { return this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && this.getClientRects().length > 0 }",
-  enabled: "function () { return !this.matches(':disabled') }", checked: "function () { return this.checked === true || this.getAttribute('aria-checked') === 'true' }",
-};
 
 const OPS = {
   /** What can be clicked and shows, for the hints: [[x, y, width, height]] as JSON. */
@@ -242,13 +225,6 @@ const OPS = {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await cdp(wc, "Input.dispatchMouseEvent", { ...at, type, ...(type === "mouseMoved" ? { button: "none", clickCount: 0 } : {}) });
     return "";
   },
-  async dblclick(wc, st, [ref], end) {
-    const node = await target(wc, st, ref);
-    await click(wc, node);
-    await click(wc, node, 2);
-    await loaded(wc, end);
-    return "";
-  },
   async hover(wc, st, [ref]) {
     const backendNodeId = await target(wc, st, ref);
     await cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
@@ -264,35 +240,10 @@ const OPS = {
     if (!Object.hasOwn(GET, what || "") || !ref) throw new Error("usage: get text|html|value|attr|box|count REF [ATTRIBUTE], or get title");
     return call(wc, await target(wc, st, ref), GET[what], name);
   },
-  async is(wc, st, [what, ref]) {
-    if (!Object.hasOwn(IS, what || "") || !ref) throw new Error("usage: is visible|enabled|checked REF");
-    return String(await call(wc, await target(wc, st, ref), IS[what]));
-  },
   async scroll(wc, st, [to]) {
     if (/^(up|down|top|bottom)$/.test(to || "")) await evaluate(wc, `scrollTo(0, { up: scrollY - innerHeight * 0.8, down: scrollY + innerHeight * 0.8, top: 0, bottom: document.documentElement.scrollHeight }.${to})`);
     else await cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId: await target(wc, st, to || "") });
     return "";
-  },
-  /** What the page asked the network for since the last look. */
-  network(_wc, st, [filter]) {
-    const lines = st.net.filter((r) => !filter || r.url.includes(filter)).map((r) => `${r.error || r.status} ${r.method} ${r.type} ${r.ms}ms ${r.url}`);
-    st.net.length = 0;
-    return lines.join("\n");
-  },
-  /** Names only: a cookie's value is as good as a password. */
-  async cookies(wc, _st, [what]) {
-    if (what === "clear") {
-      await wc.session.clearStorageData({ storages: ["cookies"], origin: new URL(wc.getURL()).origin });
-      return "";
-    }
-    if (what) throw new Error("usage: cookies [clear]");
-    return (await wc.session.cookies.get({ url: wc.getURL() })).map((c) => `${c.name}  ${c.domain}${c.httpOnly ? "  httpOnly" : ""}`).join("\n");
-  },
-  /** How to answer the page's next alert, confirm or prompt; and what the last one said. */
-  dialog(_wc, st, [how, ...words]) {
-    if (how && !/^(accept|dismiss)$/.test(how)) throw new Error("usage: dialog [accept [TEXT] | dismiss]");
-    if (how) st.answer = { accept: how === "accept", promptText: words.join(" ") };
-    return st.dialog || "";
   },
   url: (wc) => wc.getURL(),
   async goto(wc, _st, [url], end) {
@@ -361,7 +312,7 @@ const OPS = {
     return file;
   },
   async cdp(wc, _st, [method, params]) {
-    if (/cookies$/i.test(method || "") && /\.get/i.test(method)) throw new Error("cookies' values stay in the browser (their names: maeve browser cookies)");
+    if (/cookies$/i.test(method || "") && /\.get/i.test(method)) throw new Error("cookies' values stay in the browser");
     let p = {};
     try {
       p = params ? JSON.parse(params) : {};
@@ -372,31 +323,27 @@ const OPS = {
   },
 };
 
-const ACTS = new Set(["click", "dblclick", "hover", "press", "fill", "eval"]);
+const ACTS = new Set(["click", "hover", "press", "fill", "eval"]);
 
-/** While an agent acts, the page's alert, confirm and prompt are answered as it said (no,
- * if it didn't), not shown to the user. Resolves to a function that ends that. */
+/** While an agent acts, the page's alert, confirm and prompt are answered with no, not shown
+ * to the user, and go to its console. Resolves to a function that ends that. */
 async function holdDialogs(wc, st) {
-  const how = st.answer;
   const { result } = await cdp(wc, "Runtime.evaluate", {
-    expression: `((how) => {
+    expression: `(() => {
       // what an action that never ended left there isn't the page's own
       const own = window.alert.own || { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
       const said = [];
       window.alert = (t) => void said.push("alert: " + t);
-      window.confirm = (t) => (said.push("confirm: " + t), how.accept);
-      window.prompt = (t, d) => (said.push("prompt: " + t), how.accept ? how.promptText || String(d ?? "") : null);
+      window.confirm = (t) => (said.push("confirm: " + t), false);
+      window.prompt = (t) => (said.push("prompt: " + t), null);
       window.alert.own = own;
       return { end: () => (Object.assign(window, own), said) };
-    })(${JSON.stringify(how)})`,
+    })()`,
   });
   return async () => {
     // after a navigation it is gone, with its page
     const r = await cdp(wc, "Runtime.callFunctionOn", { objectId: result.objectId, functionDeclaration: "function () { return this.end() }", returnByValue: true }).catch(() => null);
-    const said = r?.result.value || [];
-    if (!said.length) return;
-    st.dialog = said.join("\n");
-    st.answer = { accept: false };
+    for (const text of r?.result.value || []) st.log.push({ level: "dialog", text: String(text).slice(0, 4000), t: Date.now() });
   };
 }
 

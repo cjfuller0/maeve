@@ -23,7 +23,7 @@ export const MAEVE_THEMES = [
   },
   {
     name: "Northern Lights", fx: "aurora", termAlpha: 0.78, accent: "#6ee7b7",
-    description: "Northern lights drift behind glassy panes",
+    description: "Northern lights behind glassy panes",
     term: pal("#0b1020", "#d8e3f0", "#7ee8c7", "#1f3a5a",
       "#1b2335 #f7768e #6ee7b7 #f6d38a #7aa2f7 #c4a1ff #5ee6e6 #b8c4d6",
       "#3b4661 #ff95a8 #9ff2cf #ffe3a8 #a3c0ff #dcc3ff #9bf3f3 #eef3fa"),
@@ -65,7 +65,7 @@ export const MAEVE_THEMES = [
   },
   {
     name: "Firelight", fx: "ember", termAlpha: 0.86, accent: "#ff7a1a",
-    description: "Charcoal with a slow-breathing firelight glow",
+    description: "Charcoal with a firelight glow",
     term: pal("#15100e", "#f2e3d5", "#ff7a1a", "#4a2a18",
       "#2a1f1a #ff5d4a #a9d46f #ffb347 #6fa8dc #e07ab8 #6cc4b8 #cdb8a6",
       "#5a463a #ff8a7a #c2e891 #ffcc80 #9cc4ec #f0a0d0 #9adcd2 #fff3e8"),

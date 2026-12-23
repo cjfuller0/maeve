@@ -71,7 +71,7 @@ test("a Claude hook is quick: Claude Code waits for it around every tool call", 
 });
 
 test("the maeve command explains its mistakes", async () => {
-  await assert.rejects(messages(["log", "--level", "loud", "x"]), /--level must be one of/);
+  await assert.rejects(messages(["log", "x"]), /usage:/);
   await assert.rejects(messages(["set-status", "only-key"]), /usage: maeve set-status/);
   await assert.rejects(messages(["notify", "x"], { env: { MAEVE_SURFACE: "" } }), /not running inside a Maeve terminal/);
   await assert.rejects(messages(["notify", "x"], { env: { MAEVE_SOCKET: "/nowhere/s" } }), /Maeve is not running/);
@@ -83,7 +83,7 @@ test("the installed launcher passes on every command the CLI has", () => {
   const commands = [...main.matchAll(/^ {4}case "([a-z-]+)":/gm)].map((m) => m[1]);
   const launcher = fs.readFileSync(path.join(__dirname, "..", "install.sh"), "utf8").match(/^ {2}(notify\|[a-z|-]+)\)/m)[1].split("|");
   assert.ok(commands.length > 10);
-  assert.deepEqual([...commands, "claude-hook", "claude-statusline"].filter((c) => !launcher.includes(c)), []);
+  assert.deepEqual([...commands, "claude-hook", "claude-statusline"].filter((c) => !/^(--?)?h(elp)?$/.test(c) && !launcher.includes(c)), []); // it has a help of its own
 });
 
 test("bash starts with the user's own files, then Maeve's commands first on PATH", () => {

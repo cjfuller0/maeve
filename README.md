@@ -15,8 +15,7 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   up when it returns. Pages open there see the server's `localhost`, and dropped or pasted
   pictures are copied over. The server only needs Python 3; nothing is installed.
   (On a server that runs macOS, terminals work, but not its folder, ports, git info and load.)
-  Agent status, review, files, worktrees and git info work there too, and *Continue on a
-  Server…* / *Bring Back* move a repository with its uncommitted work.
+  Agent status, review, files, worktrees and git info work there too.
 - **Browser pane** beside the terminals: click a listening port to open it. Agents can read
   and drive the page with `maeve browser`. Click with the keyboard, see a page at a phone's
   size, and open your own servers' self-signed certificates.
@@ -31,14 +30,12 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Command marks** (bash, zsh, fish): jump from one command to the next, copy the last one's
   output, or give it to an agent with `maeve read PANE --last`.
 - **Notes** for each workspace, which agents can add to with `maeve note`.
-- **Agent teams**: `maeve teams` runs Claude Code's teammates as splits.
 - **Attach from anywhere**: `maeve attach` shows a terminal in another one, for example over
   ssh from a phone.
 - **Git worktrees**: a workspace on a branch in a folder of its own, in one step.
   Closing it offers to remove the folder once everything in it is committed.
 - **Archive** a workspace: its programs end, and it comes back from the command palette with its
   layout and agents' conversations.
-- **Layouts**: save an arrangement of panes and what runs in them, for you or for a project.
 - **Command palette**, with your own commands and each project's.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
@@ -58,8 +55,8 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   come from Claude Code's and Codex's logs, the screen of other agents, and the branch's name.
   Where your Jira is, Maeve learns from links you paste or your agent's Jira tools; otherwise
   the first click asks (or set `jira-url`). Nothing is sent to Jira. Right-click one that is wrong.
-- **Your look**: a theme or icon for one workspace, see-through windows, the colours of statuses
-  and dividers, and *Only the Terminals* to hide everything else.
+- **Your look**: a theme or icon for one workspace, see-through windows, the colours of
+  statuses, and *Only the Terminals* to hide everything else.
 - **Failing tests**, in amber, before CI finds out: when tests that you or an agent ran on this
   computer fail, the workspace says so until they pass. A CI failure, in red, goes before it.
   It knows npm, node, pytest, jest, vitest, cargo, go and most others (`show-tests`).
@@ -169,20 +166,15 @@ maeve open FILE[:LINE]                    in the files pane
 maeve attach [PANE]                       use a terminal from here; Ctrl+] leaves it
 maeve read PANE --last [--json]           what its last command printed
 maeve note [PANE] [TEXT]                  the workspace's notes: read, or add a line
-maeve teams [CLAUDE ARGS]                 Claude Code agent teams, with teammates as splits
-maeve layout save NAME | open NAME | list, or tiled | main-vertical | ...
-maeve zoom | swap | resize | move         arrange panes
-maeve workspace [PANE] [--color C] [--about TEXT] [--theme T] [--icon I] [--pin] ...
+maeve zoom | swap | resize | move         arrange panes; so does maeve layout tiled | main-vertical | ...
+maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--theme T] [--icon I] [--pin] ...
 maeve resume set COMMAND...               what this terminal runs again after a reboot
 maeve events                              what happens, as JSON lines
 maeve completion bash | zsh | fish        for terminals outside Maeve; its own have it
 maeve config import-ghostty               take over font, colours and keys from Ghostty
-maeve rename NAME
 maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
 maeve clear-status KEY
 maeve set-progress 0.0-1.0 [--label L] / maeve clear-progress
-maeve log [--level info|progress|success|warning|error] [--source S] MESSAGE
-maeve clear-log
 maeve theme                               open the theme picker
 maeve theme list [--dark|--light]
 maeve theme set NAME | --dark NAME --light NAME
@@ -215,7 +207,7 @@ maeve browser click e4                        # or a CSS selector
 maeve browser fill e2 "some text"
 maeve browser wait "Saved"
 maeve browser screenshot page.png
-# also: hover, dblclick, scroll, get, is, press, console, network, cookies, dialog, size, eval, cdp
+# also: hover, scroll, get, press, console, size, eval, cdp (maeve help browser)
 ```
 
 ### Your own commands
@@ -223,20 +215,10 @@ maeve browser screenshot page.png
 Lines of `Name = command` in `~/.config/maeve/commands`, or in a project's `.maeve/commands`,
 show in the command palette and run in a new tab.
 
-### Automations
+### When something happens
 
-Lines of `EVENT [text] = command` in `~/.config/maeve/automations` run a command when
-something happens:
-
-```
-notification = notify-to-phone "$MAEVE_WORKSPACE: $MAEVE_BODY"
-status "needs input" = paplay ~/ping.ogg
-```
-
-The events are `notification`, `status`, `read`, `pane-opened` and `pane-closed`; with text,
-only those that contain it. What happened is in `MAEVE_*` variables (`MAEVE_WORKSPACE`,
-`MAEVE_PANE`, `MAEVE_TITLE`, `MAEVE_BODY`, `MAEVE_VALUE`). Agents write some of that text: keep
-the quotes around it, and never `eval` it.
+`maeve events` prints a JSON line for each notification, change of status, and pane that opens
+or closes, for a script to act on.
 
 ### What Maeve adds to Claude Code
 
@@ -293,6 +275,5 @@ npm run test:e2e      # the real app, headless, driven by Playwright
 MAEVE_E2E_CLAUDE_SID=<a session id with a transcript> npm run test:e2e   # + real Claude restore
 ```
 
-`MAEVE_STATE_DIR`, `MAEVE_RUNTIME_DIR` and `MAEVE_NO_LEGACY=1` run an instance with its own
-state, settings file, socket and no import of the old GTK session. `legacy/maeve-gtk` is the previous
-Python/GTK version, kept for reference.
+`MAEVE_STATE_DIR` and `MAEVE_RUNTIME_DIR` run an instance with its own
+state, settings file and socket.

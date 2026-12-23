@@ -1,23 +1,14 @@
 // Saved layout: groups, workspaces, split trees and each pane's cwd / id / Claude session.
-// Same JSON shape as the Python Maeve (version 1), which is imported on first run.
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
 const { restoreCommand } = require("./claude");
 
-function legacyPath() {
-  const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
-  return path.join(base, "maeve", "session.json");
-}
-
-function load(file, { importLegacy = true } = {}) {
-  for (const f of importLegacy ? [file, legacyPath()] : [file]) {
-    try {
-      const data = JSON.parse(fs.readFileSync(f, "utf8"));
-      if ((data.groups || []).some((g) => (g.workspaces || []).length)) return data;
-    } catch {
-      /* missing or corrupt: try the next */
-    }
+function load(file) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if ((data.groups || []).some((g) => (g.workspaces || []).length)) return data;
+  } catch {
+    /* missing or corrupt */
   }
   return null;
 }
@@ -87,4 +78,4 @@ function withRecovered(data, lost) {
   return out;
 }
 
-module.exports = { codexCommand, load, save, legacyPath, withRestoreCommands, paneIds, unclaimed, withRecovered };
+module.exports = { codexCommand, load, save, withRestoreCommands, paneIds, unclaimed, withRecovered };

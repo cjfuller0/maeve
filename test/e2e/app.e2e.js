@@ -30,10 +30,9 @@ test("workspaces, splits, the maeve CLI, agents, usage, groups, quit and restore
   await size(app);
 
   // the `maeve` CLI from inside a pane talks to this Maeve
-  await type(win, "maeve set-status build 'Tests pass' --color green && maeve log --level success --source ci 'all good'\r");
+  await type(win, "maeve set-status build 'Tests pass' --color green\r");
   await until(() => win.evaluate(() => document.querySelector(".pill")?.textContent));
   assert.match(await win.textContent(".ws-row"), /Tests pass/);
-  assert.match(await win.textContent(".ws-log"), /ci: all good/);
 
   // a split, and an agent in the new pane
   await win.evaluate(() => window.__maeve.command("split-right"));

@@ -12,12 +12,25 @@ const settingsFile = require("../shared/settings-file");
 const ghostty = require("../shared/ghostty");
 
 const USAGE = `usage:
-  maeve notify [--title T] [BODY]       flag this pane
-  maeve new [--name N] [--group G] [--cwd DIR] [CMD...]
-                                        open a workspace, optionally running CMD
-                                        (prints its pane; --background leaves you where you are)
+
+Workspaces and panes
+  maeve new [--name N] [--group G] [--cwd DIR] [--background] [CMD...]
+                                        open a workspace, optionally running CMD; prints its pane
+  maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
+  maeve ssh [USER@]HOST [CMD]           a workspace on a server; what runs there survives a lost connection
+  maeve tab [--background] [CMD]        a tab in this workspace; prints its pane
   maeve split [right|down] [--pane PANE] [--cwd DIR] [--focus] [CMD...]
-                                        split a pane, and print the new one
+                                        split a pane; prints the new one
+  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--theme T] [--icon I]
+                  [--pin|--unpin] [--mute|--unmute]
+  maeve focus PANE | close PANE | zoom [PANE] | swap PANE PANE
+  maeve move PANE [--beside PANE] [--down]
+  maeve resize [PANE] left|right|up|down [PERCENT]
+  maeve layout tiled|main-vertical|...  arrange this tab's panes
+  maeve open FILE[:LINE]                in the files pane, beside this terminal
+  maeve toggle                          show Maeve, or hide it (for a desktop shortcut)
+
+Agents and other terminals (PANE: an id, or a workspace's name)
   maeve list [--json]                   every pane: its id, state, agent, workspace, directory
   maeve send PANE TEXT                  type TEXT there and press Enter (--no-enter: don't)
   maeve key PANE KEY...                 press keys: enter, escape, up, ctrl-c, ...
@@ -26,54 +39,43 @@ const USAGE = `usage:
   maeve wait PANE [--timeout SECONDS]   until it is idle, or needs input (exit code 3)
   maeve wait PANE --for TEXT [--now] | --closed
                                         until TEXT appears (--now: or is there), or it closes
-  maeve focus PANE / maeve close PANE
-  maeve tab [--background] [CMD]        a tab in this workspace; prints its pane id
-  maeve worktree BRANCH [CMD]           a workspace on a branch, in a git worktree of its own
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
-  maeve teams [CLAUDE ARGS]             Claude Code agent teams, with teammates as splits
-  maeve note [PANE] [TEXT | --set TEXT]  the workspace's notes: read, add a line, or replace them
-  maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--theme T] [--icon I] [--pin|--unpin] [--mute|--unmute]
-  maeve open FILE[:LINE]                in the files pane, beside this terminal
-  maeve layout save NAME | open NAME [--cwd DIR] | list
   maeve resume set COMMAND... | clear   what this terminal runs when it is back after a reboot
-  maeve completion bash|zsh|fish        Tab completion for terminals outside Maeve
   maeve events                          what happens, as JSON lines (notifications, status, panes)
-  maeve layout tiled|main-vertical|...  arrange this tab's panes
-  maeve zoom [PANE] | swap PANE PANE | resize [PANE] left|right|up|down [PERCENT]
-  maeve move PANE [--beside PANE] [--down]
-  maeve toggle                          show Maeve, or hide it (for a desktop shortcut)
-  maeve ssh [USER@]HOST [CMD]           a workspace on a server; what runs there survives a lost connection
-  maeve browser open URL [--new] [--focus]
-                                        a page beside this terminal (URL can be a port); then, in it:
-  maeve browser snapshot                the page as text, with refs (e1, e2...) for click and fill
-  maeve browser click REF | fill REF TEXT | press KEY...    (REF: or a CSS selector)
-  maeve browser dblclick REF | hover REF | scroll up|down|top|bottom|REF
-  maeve browser get text|html|value|attr|box|count REF [NAME] | is visible|enabled|checked REF
-  maeve browser network [TEXT] | cookies [clear] | dialog [accept [TEXT] | dismiss]
-  maeve browser goto URL | back | forward | reload | url | text | wait [TEXT]
-  maeve browser size phone|tablet|laptop|WIDTHxHEIGHT|fit
-  maeve browser eval JS | console | screenshot [FILE] [--full] | cdp METHOD [JSON]
-                                        (maeve browser PANE ... for another pane's page)
-  maeve rename NAME                     rename this workspace
-  maeve set-status KEY VALUE [--icon I] [--color C] [--priority N]
-  maeve clear-status KEY
-  maeve set-progress 0.0-1.0 [--label L] / maeve clear-progress
-  maeve log [--level info|progress|success|warning|error] [--source S] MESSAGE
-  maeve clear-log
-  maeve theme                           open the theme picker
-  maeve theme list [--dark|--light]     list themes
-  maeve theme set NAME                  use NAME, and stop matching the system
-  maeve theme set --dark NAME --light NAME
-                                        match the system, with these themes
-  maeve theme match on|off              match the system's dark or light mode
+
+What the sidebar shows
+  maeve notify [--title T] [BODY]       flag this pane
+  maeve note [PANE] [TEXT | --set TEXT] the workspace's notes: read, add a line, or replace them
+  maeve set-status KEY VALUE [--icon I] [--color C] [--priority N] | clear-status KEY
+  maeve set-progress 0.0-1.0 [--label L] | clear-progress
+
+Browser
+  maeve browser open URL                a page beside this terminal (URL can be a port)
+  maeve help browser                    reading and driving it
+
+Settings
   maeve config                          where the settings file is, and what you changed
-  maeve config edit                     open it in $EDITOR
-  maeve config list                     every setting and its value
-  maeve config get KEY / set KEY VALUE / reset KEY
-  maeve config path                     just the path
-  maeve claude-hook                     Claude Code hook (event JSON on stdin)
-  maeve claude-statusline               Claude Code statusline (forwards plan limits)`;
-const LOG_LEVELS = ["info", "progress", "success", "warning", "error"];
+  maeve config edit | list | path | keys | import-ghostty
+  maeve config get KEY | set KEY VALUE | reset KEY
+  maeve theme                           open the theme picker
+  maeve theme list [--dark|--light]
+  maeve theme set NAME | set --dark NAME --light NAME | match on|off
+  maeve completion bash|zsh|fish        Tab completion for terminals outside Maeve`;
+
+const BROWSER_USAGE = `usage: maeve browser [PANE] COMMAND     the page beside this terminal, or another pane's
+
+  open URL [--new] [--focus]            a page beside this terminal (URL can be a port)
+  snapshot                              the page as text, with refs (e1, e2...) for what can be used
+  click REF | hover REF                 REF: from a snapshot, or a CSS selector
+  fill REF TEXT | press KEY...
+  scroll up|down|top|bottom|REF
+  get text|html|value|attr|box|count REF [NAME] | get title
+  goto URL | back | forward | reload | url | text
+  wait [TEXT]                           until it has loaded, or shows TEXT
+  console                               what the page logged, and any alert or question it showed
+  screenshot [FILE] [--full]
+  size phone|tablet|laptop|WIDTHxHEIGHT|fit
+  eval JS | cdp METHOD [JSON]           anything else`;
 
 /** Where the app listens: the same rule as the main process uses. */
 function defaultSocket() {
@@ -424,7 +426,7 @@ async function main(argv) {
       needSurface();
       return send([{ cmd, surface, title: a.title || "", body: a._.join(" ") || "Needs attention" }]);
     }
-    case "rename": {
+    case "rename": { // the old way to say: maeve workspace --name
       const a = parse(rest, []);
       needSurface();
       return send([{ cmd, surface, name: a._.join(" ") }]);
@@ -449,15 +451,8 @@ async function main(argv) {
       return send([{ cmd, surface, value, label: a.label || "" }]);
     }
     case "clear-progress":
-    case "clear-log":
       needSurface();
       return send([{ cmd, surface }]);
-    case "log": {
-      const a = parse(rest, ["level", "source"]);
-      if (a.level && !LOG_LEVELS.includes(a.level)) throw new Error(`--level must be one of ${LOG_LEVELS.join(", ")}`);
-      needSurface();
-      return send([{ cmd, surface, level: a.level || "info", source: a.source || "", message: a._.join(" ") }]);
-    }
     case "new": {
       const { opts, run } = beforeCommand(rest, ["name", "group", "cwd"], ["background"]);
       const r = await ask({
@@ -545,38 +540,6 @@ async function main(argv) {
       }
       return;
     }
-    case "teams": {
-      // Claude Code's agent teams, with teammates as splits
-      needSurface();
-      const { num } = require("./tmux");
-      const dir = fs.mkdtempSync(path.join(path.dirname(defaultSocket()), "teams-"));
-      const q = (x) => `'${x.replace(/'/g, `'\\''`)}'`;
-      fs.writeFileSync(path.join(dir, "tmux"), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 MAEVE_TMUX_DIR=${q(dir)} exec ${q(process.execPath)} ${q(__filename)} tmux "$@"\n`, { mode: 0o755 });
-      const env = { ...process.env, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1", TMUX: `${defaultSocket()},${process.pid},0`, TMUX_PANE: `%${num(surface)}`, PATH: `${dir}:${process.env.PATH}` };
-      delete env.ELECTRON_RUN_AS_NODE;
-      const child = require("child_process").spawn("claude", ["--teammate-mode", "tmux", ...rest], { stdio: "inherit", env });
-      for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => child.kill(s));
-      process.exitCode = await new Promise((r) => {
-        child.on("error", () => { console.error("maeve: claude is not installed"); r(127); });
-        child.on("exit", (code, sig) => r(sig ? 1 : code));
-      });
-      fs.rmSync(dir, { recursive: true, force: true });
-      return;
-    }
-    case "tmux": {
-      if (process.env.MAEVE_TMUX_LOG) fs.appendFileSync(process.env.MAEVE_TMUX_LOG, `${JSON.stringify(rest)}\n`);
-      // -L and -S name another server: that is for the real tmux. Unless it is this one
-      if (rest[0] === "-S" && rest[1] === defaultSocket()) rest.splice(0, 2);
-      if (/^-[LSf]/.test(rest[0] || "")) {
-        const PATH = process.env.PATH.split(":").filter((d) => d !== process.env.MAEVE_TMUX_DIR).join(":");
-        const r = require("child_process").spawnSync("tmux", rest, { stdio: "inherit", env: { ...process.env, PATH, TMUX: "" } });
-        process.exitCode = r.status ?? 127;
-        return;
-      }
-      const out = await require("./tmux").run(rest, { ask, me: /^%\d+$/.test(process.env.TMUX_PANE || "") ? require("./tmux").hex(process.env.TMUX_PANE.slice(1)) : surface });
-      if (out) console.log(out);
-      return;
-    }
     case "workspace": {
       // maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--pin | --unpin] [--group G]
       const own = rest[0] && !rest[0].startsWith("--") ? rest.shift() : surface;
@@ -617,14 +580,6 @@ async function main(argv) {
       return new Promise((resolve, reject) => { c.on("error", reject); c.on("close", resolve); });
     }
     case "layout": {
-      if (["save", "open", "list"].includes(rest[0])) {
-        const op = rest.shift();
-        const { opts, run } = beforeCommand(op === "list" ? rest : [...rest.slice(1)], ["cwd"], ["background"]);
-        if (run || (op !== "list" && !rest[0])) throw new Error("usage: maeve layout save NAME | open NAME [--cwd DIR] [--background] | list");
-        if (op === "save") needSurface();
-        const r = await ask({ cmd: "layouts", op, name: rest[0], pane: surface, cwd: path.resolve(opts.cwd || process.cwd()), background: opts.background });
-        return console.log(op === "list" ? r.map((l) => `${l.name.padEnd(24)} ${l.from}`).join("\n") || "No saved layouts" : op === "save" ? r.file : r.pane || "");
-      }
       needSurface();
       if (!rest[0]) throw new Error("usage: maeve layout tiled | even-horizontal | even-vertical | main-horizontal | main-vertical");
       await ask({ cmd, pane: surface, how: rest[0] });
@@ -697,7 +652,7 @@ async function main(argv) {
       }
       if (/^[0-9a-f]{4,12}$/.test(words[0] || "") && words.length > 1) m.pane = words.shift();
       const [op, ...args] = words;
-      if (!op) throw new Error("usage: maeve browser open URL (then: snapshot, click, fill, ...; see maeve help)");
+      if (!op) throw new Error("usage: maeve browser open URL (then: snapshot, click, fill, ...; see maeve help browser)");
       if (!m.pane) needSurface();
       if (op === "eval" && !args.length) args.push(await readStdin());
       if (op === "screenshot") {
@@ -756,6 +711,10 @@ async function main(argv) {
       }
       throw new Error(`unknown theme command "${sub}"`);
     }
+    case "help":
+    case "--help":
+    case "-h":
+      return console.log(rest[0] === "browser" ? BROWSER_USAGE : USAGE);
     default:
       console.error(USAGE);
       process.exitCode = cmd ? 2 : 0;

@@ -9,7 +9,6 @@ const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const { createHash } = require("crypto");
 
 const SCRIPT = path.join(__dirname, "..", "remote", "keeper.py");
 const SHIM = path.join(__dirname, "..", "remote", "maeve.py");
@@ -38,18 +37,15 @@ const resume = (x) => (x.claude ? `claude --resume ${x.claude}` : undefined);
 
 /** One host. Emits what Ptys does, and: state({state, error, retryAt}), info({ps, panes}). */
 class Host extends EventEmitter {
-  constructor(name, { ssh = "ssh", env = {}, dir = os.tmpdir() } = {}) {
+  constructor(name, { ssh = "ssh", env = {} } = {}) {
     super();
     Object.assign(this, { name, ssh, env });
-    // git goes over this connection too, without signing in again (handoff.js)
-    this.shared = path.join(dir, `ssh-${process.pid}-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`);
     this.panes = new Map(); // id -> {spec, at, known, cols, rows}
     this.closing = new Set(); // closed here while the connection was down
     this.puts = new Map();
     this.execs = new Map();
     this.nputs = 0;
     this.tries = 0;
-    this.busy = 0; // work that needs the connection without a terminal
     this.state = { state: "off" };
     this.proxy = null; // port of the SOCKS proxy, while connected
   }
@@ -71,11 +67,10 @@ class Host extends EventEmitter {
     const port = await freePort().catch(() => null);
     this.starting = false;
     if (this.done) return;
-    fs.rmSync(this.shared, { force: true });
     const child = spawn(this.ssh, [
       "-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15",
       // a connection of our own: someone else's shared one may close under us
-      "-o", "ControlMaster=yes", "-o", `ControlPath=${this.shared}`, "-o", "ControlPersist=no", "-o", "RemoteCommand=none",
+      "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "RemoteCommand=none",
       ...(port ? ["-D", `127.0.0.1:${port}`] : []), "--", this.name, BOOT,
     ], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...this.env } });
     this.child = child;
@@ -284,7 +279,6 @@ class Host extends EventEmitter {
     clearTimeout(this.timer);
     this.child?.stdin.end();
     this.child?.kill();
-    fs.rmSync(this.shared, { force: true });
   }
 }
 
@@ -320,42 +314,10 @@ class Remotes extends EventEmitter {
     return h;
   }
 
-  /** The host, once connected. */
-  async ready(name, seconds = 90) {
-    const h = this.host(name);
-    if (h.up) return h;
-    h.connect();
-    return new Promise((resolve, reject) => {
-      const end = (fn, x) => {
-        clearTimeout(timer);
-        h.off("state", seen);
-        fn(x);
-      };
-      const seen = (s) => {
-        if (s.state === "connected") end(resolve, h);
-        else if (s.state === "failed" || s.state === "waiting") end(reject, new Error(s.error || `can't connect to ${name}`));
-      };
-      const timer = setTimeout(() => end(reject, new Error(`no connection to ${name}`)), seconds * 1000);
-      h.on("state", seen);
-    });
-  }
-
-  /** Do something with the host, connected; it stays so until that is done. */
-  async using(name, work) {
-    const h = this.host(name);
-    h.busy++;
-    try {
-      return await work(await this.ready(name));
-    } finally {
-      h.busy--;
-      if (h.up && !h.panes.size) this.leave(h);
-    }
-  }
-
   /** Nothing of ours is open there any more: hang up, in a moment. */
   leave(h) {
     setTimeout(() => {
-      if (h.panes.size || h.closing.size || h.busy || this.hosts.get(h.name) !== h) return;
+      if (h.panes.size || h.closing.size || this.hosts.get(h.name) !== h) return;
       if (h.execs.size) return this.leave(h);
       h.close();
       this.hosts.delete(h.name);

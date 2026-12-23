@@ -54,29 +54,18 @@ test("text and commands are back after a reboot; keyboard selection; sleeping ag
   await say("\x03");
 
   // the page
-  const page = "<title>P</title><button ondblclick=\"document.title='twice'\">B</button><input id=i value=v disabled><p id=h onmouseover=\"this.textContent='over'\">h</p><button id=c onclick=\"document.title=confirm('Sure?')\">C</button><script>fetch('/api?x=1')</script>";
-  const server = http.createServer((q, r) => { r.setHeader("set-cookie", "sid=secret; HttpOnly"); r.end(page); }).listen(0, "127.0.0.1");
+  const page = "<title>P</title><button>B</button><input id=i value=v disabled><p id=h onmouseover=\"this.textContent='over'\">h</p><button id=c onclick=\"document.title=confirm('Sure?')\">C</button>";
+  const server = http.createServer((q, r) => { r.end(page); }).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   await maeve("browser", "open", `localhost:${server.address().port}`);
   assert.match(await maeve("browser", "wait", "h"), /found/);
   assert.equal(await maeve("browser", "get", "value", "#i"), "v");
-  assert.equal(await maeve("browser", "is", "enabled", "#i"), "false");
-  assert.equal(await maeve("browser", "is", "visible", "#h"), "true");
   assert.equal(await maeve("browser", "get", "count", "button"), "2");
   await maeve("browser", "hover", "#h");
   assert.equal(await maeve("browser", "get", "text", "#h"), "over");
-  await maeve("browser", "dblclick", "button");
-  assert.equal(await maeve("browser", "get", "title"), "twice");
   await maeve("browser", "click", "#c");
   assert.equal(await maeve("browser", "get", "title"), "false");
-  await maeve("browser", "dialog", "accept");
-  await maeve("browser", "click", "#c");
-  assert.equal(await maeve("browser", "get", "title"), "true");
-  assert.equal(await maeve("browser", "dialog"), "confirm: Sure?");
-  const cookies = await maeve("browser", "cookies");
-  assert.match(cookies, /^sid {2}localhost {2}httpOnly$/);
-  await maeve("browser", "reload");
-  assert.match(await maeve("browser", "network", "/api"), /^200 GET \w+ \d+ms http:\/\/localhost:\d+\/api\?x=1$/);
+  assert.match(await maeve("browser", "console"), /^\[dialog\] confirm: Sure\?$/m);
   server.close();
 
   // the computer restarts: every program is gone

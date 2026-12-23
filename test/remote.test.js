@@ -20,23 +20,29 @@ function server(script = 'for a; do last=$a; done; exec sh -c "$last"') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-remote-"));
   const ssh = path.join(dir, "ssh");
   fs.writeFileSync(ssh, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
-  const r = new Remotes(() => ({ ssh, dir, env: { MAEVE_REMOTE_DIR: path.join(dir, "there"), HOME: dir } }));
+  const r = new Remotes(() => ({ ssh, env: { MAEVE_REMOTE_DIR: path.join(dir, "there"), HOME: dir } }));
   r.out = {};
   r.ended = [];
   r.on("data", (id, d) => (r.out[id] = (r.out[id] || "") + d));
   r.on("exit", (id) => r.ended.push(id));
   r.tidy = () => {
     r.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // the keeper may still write there
   };
   return r;
+}
+async function connected(r) {
+  const h = r.host("box");
+  h.connect();
+  await until(() => h.up, "the connection");
+  return h;
 }
 const pane = (id, more) => ({ id, cwd: "/", cols: 80, rows: 24, ...more });
 
 test("a conversation comes back on a server that is connected already", { skip: !python }, async () => {
   const r = server();
   try {
-    const h = await r.ready("box");
+    const h = await connected(r);
     const told = [];
     h.tell = (m) => told.push(m); // and not to the server, which would start it
     r.open("box", pane("aaa", { claude: "12345678-1234-1234-1234-123456789abc" }));
@@ -50,7 +56,7 @@ test("a conversation comes back on a server that is connected already", { skip: 
 test("a bad command or message leaves the server's other terminals alone", { skip: !python }, async () => {
   const r = server();
   try {
-    const h = await r.ready("box");
+    const h = await connected(r);
     r.open("box", pane("aaa"));
     r.open("box", pane("bbb", { run: "echo \ud800" }));
     r.open("box", pane("ccc", { run: ["x"] }));
@@ -69,7 +75,7 @@ test("a bad command or message leaves the server's other terminals alone", { ski
 test("a terminal that ended while a dead connection still hung there has ended", { skip: !python }, async () => {
   const r = server();
   try {
-    const h = await r.ready("box");
+    const h = await connected(r);
     r.open("box", pane("aaa", { cwd: "/" }));
     r.open("box", pane("bbb"));
     await until(() => r.out.aaa && r.out.bbb, "both");
@@ -81,7 +87,6 @@ test("a terminal that ended while a dead connection still hung there has ended",
     await sleep(700);
     h.child = null;
     h.set("waiting");
-    await r.ready("box").catch(() => {});
     h.connect();
     await until(() => h.up, "again");
     await until(() => r.ended.includes("aaa"), "it is known to have ended");
@@ -98,24 +103,10 @@ test("a terminal that ended while a dead connection still hung there has ended",
 test("a line without an end from a server is cut off", async () => {
   const r = server("exec head -c 90000000 /dev/zero");
   try {
-    await assert.rejects(r.ready("box"), /more than Maeve can take/);
-  } finally {
-    r.tidy();
-  }
-});
-
-test("work that needs a server keeps the connection", { skip: !python }, async (t) => {
-  const r = server();
-  try {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    let h;
-    await r.using("box", async (x) => {
-      h = x;
-      t.mock.timers.tick(31_000);
-      assert.ok(h.up && !h.done);
-    });
-    t.mock.timers.tick(31_000);
-    assert.ok(h.done);
+    const h = r.host("box");
+    h.connect();
+    await until(() => h.state.state === "waiting", "the cut");
+    assert.match(h.state.error, /more than Maeve can take/);
   } finally {
     r.tidy();
   }

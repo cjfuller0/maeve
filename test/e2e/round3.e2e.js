@@ -14,13 +14,12 @@ const open = async (dirs) => {
   return { app, win, errors, set: (s) => win.evaluate((s) => window.__maeve.changeSettings(s), s), cmd: (c, a) => win.evaluate(([c, a]) => window.__maeve.command(c, a), [c, a]) };
 };
 
-test("looks: dividers, colours, icons, a theme for one workspace, only the terminals", { timeout: 50_000 }, async () => {
+test("looks: colours, icons, a theme for one workspace, only the terminals", { timeout: 50_000 }, async () => {
   const dirs = tempDirs();
   const { app, win, errors, set, cmd } = await open(dirs);
   const css = (sel, prop, pseudo) => win.evaluate(([s, p, x]) => getComputedStyle(document.querySelector(s), x)[p], [sel, prop, pseudo]);
   await win.evaluate(() => window.__maeve.cur.split("h"));
-  await set({ "divider-colour": "#ff8800", "divider-width": 4, "selected-colour": "red", "status-colours": "ready: #123456" });
-  assert.deepEqual([await css(".divider", "backgroundColor", "::after"), await css(".divider", "width", "::after")], ["rgb(255, 136, 0)", "4px"]);
+  await set({ "selected-colour": "red", "status-colours": "ready: #123456" });
   await win.evaluate(() => { const a = window.__maeve; a.style(a.cur, { icon: "🐐 goat", theme: "maeve light" }); a.cur.panes[0].status.x = { value: "Ready", color: "blue" }; a.refresh(true); });
   assert.equal(await win.textContent(".ws-icon"), "🐐");
   assert.equal(await css(".pill", "color"), "rgb(18, 52, 86)");

@@ -104,7 +104,7 @@ $MARK
 #   maeve DIR        open a workspace in DIR (maeve . for here)
 #   maeve update     install the latest version
 #   maeve uninstall  remove Maeve (your sessions and settings stay)
-#   maeve notify|new|rename|set-status|log|...   talk to Maeve; see maeve help
+#   maeve notify|new|split|set-status|...   talk to Maeve; see maeve help
 OS=$os
 APP='$app'
 APP_BIN='$app_bin'
@@ -120,10 +120,11 @@ start() {
   else (cd "$HOME" && nohup "$APP_BIN" $SANDBOX ${1:+"--cwd=$1"} >/dev/null 2>&1 &); fi
 }
 case "${1:-}" in
-  notify|new|split|list|send|key|read|wait|tab|open|completion|resume|events|attach|teams|tmux|workspace|note|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|theme|themes|config|settings|claude-hook|claude-statusline)
+  notify|new|split|list|send|key|read|wait|tab|open|completion|resume|events|attach|workspace|note|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|theme|themes|config|settings|claude-hook|claude-statusline)
     cli "$@"; exit $? ;;
   help|-h|--help)
-    sed -n '3,7p' "$0" | sed 's/^#//'; echo; cli help; exit 0 ;;
+    [ -n "${2:-}" ] || { sed -n '3,7p' "$0" | sed 's/^#//'; echo; }
+    cli help "${2:-}"; exit 0 ;;
   update)
     curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.sh" | sh; exit $? ;;
   uninstall)

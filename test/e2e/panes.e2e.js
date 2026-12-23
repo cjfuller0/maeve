@@ -4,7 +4,7 @@ const { execFile } = require("child_process");
 const path = require("path");
 const { launch, tempDirs, waitForText } = require("./harness");
 
-test("panes are arranged, moved and zoomed; tmux's commands; attach from another terminal", { timeout: 120_000 }, async () => {
+test("panes are arranged, moved and zoomed; attach from another terminal", { timeout: 120_000 }, async () => {
   const dirs = tempDirs();
   let { app, win } = await launch(dirs);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1300, 850));
@@ -12,41 +12,22 @@ test("panes are arranged, moved and zoomed; tmux's commands; attach from another
   const me = await win.evaluate(() => window.__maeve.cur.focused.id);
   const maeve = (...args) => new Promise((resolve) => {
     execFile(process.execPath, [path.join(__dirname, "..", "..", "src", "cli", "maeve.js"), ...args],
-      { cwd: dirs.work, env: { ...process.env, TMUX_PANE: "", MAEVE_SOCKET: path.join(dirs.run, "maeve.sock"), MAEVE_SURFACE: me } },
+      { cwd: dirs.work, env: { ...process.env, MAEVE_SOCKET: path.join(dirs.run, "maeve.sock"), MAEVE_SURFACE: me } },
       (e, out, err) => resolve(e ? { code: e.code, err: err.trim() } : out.trim())).stdin.end();
   });
-  const tmux = (...args) => maeve("tmux", ...args);
   const tree = () => win.evaluate(() => {
     const names = window.names ||= new Map();
     const t = (n) => (n.split ? [n.split, t(n.a), t(n.b)] : (names.has(n.pane.id) || names.set(n.pane.id, String.fromCharCode(97 + names.size)), names.get(n.pane.id)));
     return window.__maeve.cur.tabs.map((x) => t(x.root));
   });
 
-  // the calls an agent team makes
-  assert.equal(await tmux("-V"), "tmux 3.4");
-  const first = await tmux("display-message", "-p", "#{pane_id}");
-  assert.match(first, /^%\d+$/);
-  const b = await tmux("split-window", "-t", first, "-h", "-l", "70%", "-d", "-P", "-F", "#{pane_id}");
-  const c = await tmux("split-window", "-dvPF", "#{pane_id}", "-t", b);
-  assert.deepEqual(await tree(), [["h", "a", ["v", "b", "c"]]]);
-  assert.ok(Math.abs(await win.evaluate(() => window.__maeve.cur.root.ratio) - 0.3) < 0.01);
-  assert.equal(await tmux("list-panes", "-t", await tmux("display-message", "-p", "#{session_name}:#{window_index}"), "-F", "#{pane_id}"), [first, b, c].join("\n"));
-  await tmux("select-pane", "-t", b, "-T", "researcher");
-  await tmux("set-option", "-p", "-t", b, "pane-border-style", "fg=blue");
-  await tmux("select-layout", "-t", first, "main-vertical");
-  await tmux("send-keys", "-t", c, "echo a;", "Space", "-l", "Enter");
-  await tmux("send-keys", "-t", c, "C-u");
-  await tmux("send-keys", "-t", c, "echo to''ld", "Enter");
-  await win.waitForFunction(() => /^told$/m.test(window.__maeve.cur.panes[2].text()));
-  assert.match(await tmux("capture-pane", "-p", "-t", c), /^told$/m);
-  assert.match((await tmux("has-session", "-t", "other")).err, /can't find session/);
-  await tmux("kill-pane", "-t", c);
-  await win.waitForFunction(() => window.__maeve.cur.panes.length === 2);
+  const b = await maeve("split", "right");
+  assert.deepEqual(await tree(), [["h", "a", "b"]]);
 
   // moving and arranging keeps what runs
   await win.evaluate((i) => window.maeve.write(i, "x=still\r"), me);
   const d = await maeve("split", "down");
-  const id = { a: me, b: await win.evaluate(() => window.__maeve.cur.panes[1].id), d };
+  const id = { a: me, b, d };
   await maeve("swap", id.a, id.b);
   await maeve("move", id.a, "--beside", d, "--down");
   assert.deepEqual((await tree()).length, 1);
