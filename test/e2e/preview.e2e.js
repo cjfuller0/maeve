@@ -104,7 +104,12 @@ test("markdown, diagrams and pictures in the files pane", { timeout: 60_000 }, a
 
   // in a narrow pane the tree is above the page, which keeps its width
   const room = () => win.evaluate(() => { const [t, m, f] = [".fl-tree", ".md", ".files"].map((c) => document.querySelector(c).getBoundingClientRect()); return [m.width / f.width > 0.9, t.bottom <= m.top + 1, m.height > 100]; });
+  // by its share, not the window's size alone: a screen can be small (1024 on CI's Macs)
+  const share = (x) => win.evaluate((x) => { const { cur } = window.__maeve; cur.setShare(cur.panes.find((p) => p.kind === "files"), x, x); }, x);
+  await share(0.75);
+  await win.waitForFunction(() => document.querySelector(".files").offsetWidth > 480);
   assert.deepEqual((await room()).slice(0, 2), [false, false]);
+  await share(0.5);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700));
   await win.waitForFunction(() => document.querySelector(".files").offsetWidth < 380);
   assert.deepEqual(await room(), [true, true, true]);
