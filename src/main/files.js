@@ -120,7 +120,8 @@ fi`;
 /** The file that text in a terminal means, or null: absolute, ~ or from the folder. */
 async function locate(dir, name, host) {
   const file = /^[/~]/.test(name) ? name : path.posix.join(dir, name);
-  return (await stamp(host ? file.replace(/^~(?=\/)/, host.home) : file, host)) === null ? null : expand(file);
+  const full = host ? file.replace(/^~(?=\/)/, host.home) : expand(file); // a server has its own home
+  return (await stamp(full, host)) === null ? null : full;
 }
 
 module.exports = { list, stamp, read, media, write, find, locate };

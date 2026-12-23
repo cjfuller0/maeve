@@ -93,3 +93,14 @@ test("maeve config: path, set, get, reset and a helpful error", () => {
   assert.throws(() => cli("set", "font", "x"), /did you mean font-family/);
   fs.rmSync(d, { recursive: true });
 });
+
+test("colours by their number without quotes, and values in their usual spelling", () => {
+  const read = (line) => { const { values, problems } = parse(`${line}\n`); assert.deepEqual(problems, [], line); return values; };
+  assert.equal(read("selected-colour = #ff8800")["selected-colour"], "#ff8800");
+  assert.equal(read("selected-colour = #FF8800  # mine")["selected-colour"], "#ff8800");
+  assert.equal(read("selected-colour = # none yet")["selected-colour"], null);
+  assert.equal(read("status-colours = needs-input: #ff8800, ready: #aaaaaa # both")["status-colours"], "needs-input: #ff8800, ready: #aaaaaa");
+  assert.equal(read("selected-colour = Grey")["selected-colour"], "gray");
+  assert.equal(read("global-shortcut = ctrl++")["global-shortcut"], "Ctrl+Plus");
+  assert.equal(update("selected-colour = #ff8800 # mine\n", { "selected-colour": "blue" }), "selected-colour = blue  # mine\n");
+});

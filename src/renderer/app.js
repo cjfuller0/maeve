@@ -7,7 +7,7 @@ import { UsagePanel } from "./usage.js";
 import { SystemPanel } from "./system.js";
 import { vendorIcon, VENDORS } from "./vendors.js";
 import { GROUP_COLORS, resolveColor, el, ago, basename } from "./util.js";
-import { shortcuts, readKeyList, pressed, numberKeys, IN_BROWSER } from "../shared/keys.js";
+import { shortcuts, fullScreenKeys, pressed, numberKeys, IN_BROWSER } from "../shared/keys.js";
 import { readHighlights } from "../shared/highlights.js";
 import { oneLine } from "../shared/text.js";
 import { readSite } from "../shared/tickets.js";
@@ -53,6 +53,13 @@ function savedWs(ws) {
   if (ws.children.length) d.children = ws.children.map(savedWs);
   if (ws.collapsed) d.collapsed = true;
   return d;
+}
+
+/** Every terminal or other pane of a saved layout. */
+function eachLeaf(n, fn) {
+  if (n?.tabs) for (const t of n.tabs) eachLeaf(t.layout, fn);
+  else if (n?.split) { eachLeaf(n.a, fn); eachLeaf(n.b, fn); }
+  else if (n) fn(n);
 }
 
 /** An emoji, or up to two characters. */
@@ -1314,7 +1321,7 @@ class App {
     const s = this.settings;
     for (const side of ["right", "top", "bottom"]) document.body.classList.toggle(`at-${side}`, s["sidebar-position"] === side);
     document.body.classList.toggle("side-flat", this.flat);
-    this.passKeys = readKeyList(s["full-screen-keys"]).list || [];
+    this.passKeys = fullScreenKeys(this.env.platform === "darwin", s["full-screen-keys"], s.shortcuts);
     this.folderRules = readFolderColours(s["folder-colours"]).rules || [];
     this.statusColours = readStatusColours(s["status-colours"]).map || {};
     document.body.classList.toggle("no-top", !s["show-top-bar"]);
@@ -1576,16 +1583,26 @@ class App {
   }
 
   // ---- closed panes and workspaces, to have back
+  /** A workspace that closes, as one: its tabs, splits and looks. */
+  rememberWs(ws) {
+    if (this.quitting) return;
+    const { children, ...data } = savedWs(ws);
+    eachLeaf(data.layout, (leaf) => { delete leaf.id; delete leaf.status; });
+    this.keepClosed({ data, group: groupHead(ws.group) });
+  }
+
+  keepClosed(c) {
+    (this.closed ||= []).push(c);
+    if (this.closed.length > 30) this.closed.shift();
+  }
+
   remember(ws, p) {
     if (this.quitting) return;
     const leaf = p.serialize ? p.serialize() : { cwd: p.cwd(), ...(p.name ? { name: p.name } : {}), ...(p.claude ? { claude: p.claude } : {}), ...(p.codex ? { codex: p.codex } : {}) };
     delete leaf.id;
-    (this.closed ||= []).push({ leaf, ws, looks: { name: ws.name, ssh: ws.ssh, group: ws.group, color: ws.color, about: ws.about } });
-    if (this.closed.length > 30) this.closed.shift();
+    this.keepClosed({ leaf, ws, looks: { name: ws.name, ssh: ws.ssh, group: ws.group, color: ws.color, about: ws.about } });
   }
 
-  /** The pane closed last, back where it was if its workspace is still there. Its program
-   * is gone, but an agent's conversation goes on. */
   /** Put a workspace away: its programs end, its layout and agents' conversations stay. */
   async archive(ws) {
     const busy = ws.panes.filter((p) => p.term && p.fg && !p.vendors.length).map((p) => p.fg);
@@ -1600,18 +1617,24 @@ class App {
 
   async unarchive(a) {
     this.archived = this.archived.filter((x) => x !== a);
-    const walk = async (n) => {
-      if (n?.tabs) for (const t of n.tabs) await walk(t.layout);
-      else if (n?.split) { await walk(n.a); await walk(n.b); }
-      else if (n && !a.data.ssh) n.run = (n.claude || n.codex ? await api.resumeCommand(n) : n.resume) || undefined;
-    };
-    await walk(a.data.layout);
-    this.adopt([{ ...a.group, collapsed: false, workspaces: [a.data] }]);
+    await this.putBack(a);
   }
 
+  /** A workspace that was put away, with its agents' conversations. */
+  async putBack({ data, group }) {
+    const leaves = [];
+    eachLeaf(data.layout, (n) => leaves.push(n));
+    // on a server the server resumes them
+    if (!data.ssh) for (const n of leaves) n.run = (n.claude || n.codex ? await api.resumeCommand(n) : n.resume) || undefined;
+    this.adopt([{ ...group, collapsed: false, workspaces: [data] }]);
+  }
+
+  /** The pane or workspace closed last, back where it was if its workspace is still there. Its program
+   * is gone, but an agent's conversation goes on. */
   async reopen() {
     const c = this.closed?.pop();
     if (!c) return;
+    if (c.data) return this.putBack(c);
     const { leaf, looks } = c;
     // an agent's session: on a server the server resumes it
     if (!looks.ssh && (leaf.claude || leaf.codex)) leaf.run = await api.resumeCommand(leaf);

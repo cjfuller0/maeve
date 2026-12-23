@@ -92,3 +92,20 @@ test("tickets out of Claude Code's and Codex's logs", async () => {
   assert.equal(usualSite(home, { JIRA_URL: "env.atlassian.net" }), "https://env.atlassian.net");
   fs.rmSync(home, { recursive: true });
 });
+
+test("two windows' looks leave each other's logs alone", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-tickets-"));
+  const log = (n) => { const f = path.join(home, `${n}.jsonl`); fs.writeFileSync(f, "{}\n"); return f; };
+  const watch = new TicketWatch(null, home);
+  const [a, b] = [log("a"), log("b")];
+  await watch.look([{ id: "a", codex: a }], null, 1);
+  const had = watch.logs.get(`codex:${a}`);
+  await watch.look([{ id: "b", codex: b }], null, 2);
+  await watch.look([{ id: "a", codex: a }], null, 1);
+  assert.equal(watch.logs.get(`codex:${a}`), had);
+  watch.forget(1);
+  assert.deepEqual([...watch.logs.keys()], [`codex:${b}`]);
+  await watch.look([], null, 2);
+  assert.equal(watch.logs.size, 0);
+  fs.rmSync(home, { recursive: true });
+});

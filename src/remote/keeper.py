@@ -88,8 +88,9 @@ def op_spawn(c, m):
     ended.discard(m["id"])
     p.clients.add(c)
     c.tell(ev="started", id=p.id, pid=pid)
-    if m.get("run"):
-        later.append((time.time() + 0.3, lambda: p.input.extend(m["run"].encode() + b"\r")))
+    if isinstance(m.get("run"), str) and m["run"]:
+        run = m["run"].encode("utf-8", "replace") + b"\r"
+        later.append((time.time() + 0.3, lambda: p.input.extend(run)))
 
 
 def op_attach(c, m):
@@ -187,6 +188,11 @@ def op_said(c, m):
         if not p.clients:
             p.said = (p.said + [s])[-30:]
     c.tell(ev="ok")
+
+
+def op_gone(c, m):
+    """Maeve knows that this terminal has ended."""
+    ended.discard(m["id"])
 
 
 def start(argv, then, cwd=None, env=None, limit=30):
@@ -361,7 +367,7 @@ def op_info(c, m):
 
 
 OPS = {"hello": op_hello, "spawn": op_spawn, "attach": op_attach, "write": op_write, "resize": op_resize,
-       "hangup": op_hangup, "put": op_put, "info": op_info, "bin": op_bin, "said": op_said, "exec": op_exec, "sys": op_sys}
+       "hangup": op_hangup, "put": op_put, "info": op_info, "bin": op_bin, "said": op_said, "exec": op_exec, "sys": op_sys, "gone": op_gone}
 
 
 def drop(c):
@@ -402,10 +408,9 @@ def read_pane(p):
     if not d:
         os.close(p.fd)
         del panes[p.id]
+        ended.add(p.id)  # until Maeve says it knows: a client may be a connection that is dead already
         for c in p.clients:
             c.tell(ev="exit", id=p.id)
-        if not p.clients:
-            ended.add(p.id)
         return
     p.kept += d
     p.total += len(d)
@@ -417,13 +422,21 @@ def read_pane(p):
         c.tell(ev="data", id=p.id, data=text, at=p.total - len(p.decoder.getstate()[0]))
 
 
+def safely(fn, *args):
+    """What was put off, like a message, must not end everybody's terminals."""
+    try:
+        fn(*args)
+    except Exception:
+        pass
+
+
 def keeper(server):
     idle = time.time()
     while True:
         now = time.time()
         for x in [x for x in later if x[0] <= now]:
             later.remove(x)
-            x[1]()
+            safely(x[1])
         for c in [c for c in clients.values() if c.out and now - c.moved > STALLED]:
             drop(c)
         if panes or clients:
@@ -436,7 +449,7 @@ def keeper(server):
                 if pid == 0:
                     break
                 if pid in jobs:
-                    finish(pid, status)
+                    safely(finish, pid, status)
             except OSError:
                 break
         for pid, job in jobs.items():

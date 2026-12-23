@@ -31,7 +31,7 @@ const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
-const { readKeyList, pressed, shortcuts, IN_BROWSER } = require("../shared/keys");
+const { fullScreenKeys, pressed, shortcuts, IN_BROWSER } = require("../shared/keys");
 const { themesIn } = require("../shared/ghostty");
 
 const IS_MAC = process.platform === "darwin";
@@ -327,7 +327,7 @@ function createWindow(saved, extra = false) {
   w.webContents.on("before-input-event", (_e, input) => {
     if (input.type !== "keyDown") return;
     const e = { key: input.key, code: input.code, ctrlKey: input.control, altKey: input.alt, shiftKey: input.shift, metaKey: input.meta };
-    w.webContents.setIgnoreMenuShortcuts(fullScreenProgram && (readKeyList(settings.values["full-screen-keys"]).list || []).some((k) => pressed(e, k)));
+    w.webContents.setIgnoreMenuShortcuts(fullScreenProgram && fullScreenKeys(IS_MAC, settings.values["full-screen-keys"], settings.values.shortcuts).some((k) => pressed(e, k)));
   });
   w.on("close", (e) => {
     if (savedOnQuit || entry.leaving === "done") return;
@@ -436,7 +436,7 @@ function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
 }
 
 function wirePtys() {
-  ptys.on("data", (id, data) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data); });
+  ptys.on("data", (id, data, replay) => { lastOutput = Date.now(); sendTo(id, "pty:data", id, data, replay); });
   ptys.on("started", (id, info) => sendTo(id, "pty:started", id, info));
   ptys.on("failed", (id, message) => sendTo(id, "pty:data", id, `\r\nmaeve: ${message}\r\n`));
   ptys.on("exit", (id) => !quitting && sendTo(id, "pty:exit", id));
@@ -897,9 +897,18 @@ function wireIpc() {
   }));
   const tickets = new TicketWatch(path.join(app.getPath("userData"), "jira.json"), HOME);
   let looking = null; // one look at a time, for all windows
-  ipcMain.handle("tickets:look", (_e, panes) => {
+  const lookers = new Set();
+  ipcMain.handle("tickets:look", (e, panes) => {
+    const who = e.sender.id;
+    if (!lookers.has(who)) {
+      lookers.add(who);
+      e.sender.once("destroyed", () => {
+        lookers.delete(who);
+        Promise.resolve(looking).then(() => tickets.forget(who)); // after a look that still runs
+      });
+    }
     const all = panes.map((p) => ({ ...p, codex: codexLogs.get(p.id) || null }));
-    return (looking = Promise.resolve(looking).then(async () => ({ tickets: await tickets.look(all, settings.values["jira-url"]), runs: tickets.runs })).catch(() => ({ tickets: {}, runs: {} })));
+    return (looking = Promise.resolve(looking).then(async () => ({ tickets: await tickets.look(all, settings.values["jira-url"], who), runs: tickets.runs })).catch(() => ({ tickets: {}, runs: {} })));
   });
   const history = new History(HOME);
   ipcMain.handle("history:search", (_e, q) => history.search(String(q)));

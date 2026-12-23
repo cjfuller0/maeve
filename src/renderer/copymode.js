@@ -95,6 +95,7 @@ export function copyMode(pane, app) {
       last = input.value || last;
       box.remove();
       finding = false;
+      pane.focus(); // or the next key would end this
       draw();
     });
     const box = el("div.find", input);

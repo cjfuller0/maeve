@@ -35,6 +35,12 @@ test("text and commands are back after a reboot; keyboard selection; sleeping ag
   for (const k of ["0", "w", "v", "e", "e", "e", "y"]) await win.keyboard.press(k);
   assert.equal(await win.evaluate(() => window.copied), "two-three");
   assert.equal(await win.evaluate(() => document.querySelector(".cp-at")), null);
+  // find, then go on from there
+  await win.evaluate(() => { window.copied = null; window.__maeve.command("copy-mode"); });
+  await win.keyboard.press("/");
+  await win.keyboard.type("three four");
+  for (const k of ["Enter", "v", "e", "y"]) await win.keyboard.press(k);
+  assert.equal(await win.evaluate(() => window.copied), "three");
 
   // asleep, and awake again
   await say("claude\r");

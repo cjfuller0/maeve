@@ -36,12 +36,16 @@ test("sidebar at the top, dropdown, colours, pins, Ghostty's config, keys for vi
 
   // a shortcut that vim is to have, but only in a full-screen program
   await maeve("config", "set", "full-screen-keys", "Ctrl+PageUp");
-  await win.waitForFunction(() => window.__maeve.passKeys.length === 1);
+  await win.waitForFunction(() => window.__maeve.passKeys.includes("Ctrl+PageUp"));
   await win.evaluate((i) => window.maeve.write(i, "printf '\\033[?1049h'; cat -v\r"), me);
   await win.waitForFunction((i) => window.__maeve.panesById.get(i).fullScreen, me);
   await win.evaluate((i) => window.__maeve.panesById.get(i).focus(), me);
   await win.keyboard.press("Control+PageUp");
   await win.waitForFunction((i) => /\^\[\[5;5~/.test(window.__maeve.panesById.get(i).text()), me);
+  if (process.platform !== "darwin") { // F3 is theirs too there
+    await win.keyboard.press("F3");
+    await win.waitForFunction((i) => /\^\[(OR|\[13~|\[\[C)/.test(window.__maeve.panesById.get(i).text()), me);
+  }
 
   // dropdown
   const bounds = () => app.evaluate(({ BrowserWindow, screen }) => [BrowserWindow.getAllWindows()[0].getBounds(), screen.getPrimaryDisplay().workArea]);

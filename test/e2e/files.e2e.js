@@ -78,6 +78,20 @@ test("files and editor, reopening, broadcast, pane numbers, events", { timeout: 
   await win.waitForFunction(() => window.__maeve.cur.panes.length === window.gone - 1);
   await win.evaluate(() => window.__maeve.command("reopen-closed"));
   await win.waitForFunction(() => window.__maeve.cur.focused?.kind === "files" && window.__maeve.cur.tabs.length === 2);
+  // a workspace comes back whole, and an archived one isn't among the closed
+  const shape = () => win.evaluate(() => { const w = window.__maeve.cur; return JSON.stringify([w.name, w.tabs.length, w.panes.map((p) => p.kind || "terminal")]); });
+  await win.evaluate(() => { const a = window.__maeve; a.newWorkspace({ name: "mine" }); a.cur.newTab(); a.cur.split("v"); });
+  await win.waitForFunction(() => window.__maeve.cur.name === "mine" && window.__maeve.cur.panes.length === 3);
+  const was = await shape();
+  await win.evaluate(() => window.__maeve.cur.close());
+  await win.waitForFunction(() => window.__maeve.cur.name !== "mine");
+  await win.evaluate(() => window.__maeve.command("reopen-closed"));
+  await win.waitForFunction(() => window.__maeve.cur.name === "mine");
+  assert.equal(await shape(), was);
+  const before = await win.evaluate(() => { const a = window.__maeve; a.newWorkspace({ name: "put away" }); return a.closed.length; });
+  await win.evaluate(() => window.__maeve.archive(window.__maeve.cur));
+  await win.waitForFunction(() => window.__maeve.allWs().every((w) => w.name !== "put away"));
+  assert.equal(await win.evaluate(() => window.__maeve.closed.length), before);
 
   await maeve("notify", "ping");
   await win.waitForTimeout(500);

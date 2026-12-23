@@ -508,32 +508,36 @@ async function main(argv) {
     case "attach": {
       const { keepers, attach } = require("./attach");
       const ks = await keepers(path.join(path.dirname(defaultSocket()), "terminals"));
-      const there = new Map(ks.flatMap((k) => k.panes.map((p) => [p.id, { k, ...p }])));
-      // Maeve knows more about them, when it is running
-      const known = await ask({ cmd: "list" }).catch(() => []);
-      const rows = [...there.values()].map((p) => {
-        const x = known.find((y) => y.pane === p.id);
-        return { id: p.id, k: p.k, label: x ? [x.workspace, x.agent || x.command || "-", x.state] : [p.title || path.basename(p.cwd || ""), "-", ""], cwd: (x?.cwd || p.cwd || "").replace(os.homedir(), "~") };
-      }).filter((r) => r.id !== surface);
-      if (!rows.length) throw new Error("no terminals are running");
-      let hit;
-      if (rest[0]) {
-        const hits = rows.filter((r) => r.id.startsWith(rest[0]) || r.label[0].toLowerCase() === rest[0].toLowerCase());
-        if (hits.length !== 1) throw new Error(hits.length ? `several terminals match "${rest[0]}": use an id` : `no terminal "${rest[0]}" (see: maeve attach)`);
-        [hit] = hits;
-      } else {
-        rows.forEach((r, i) => console.log(`${String(i + 1).padStart(3)}  ${r.id.slice(0, 6)}  ${r.label[0].slice(0, 28).padEnd(28)}  ${r.label[1].slice(0, 16).padEnd(16)}  ${r.label[2].padEnd(11)}  ${r.cwd}`));
-        if (!process.stdin.isTTY) return ks.forEach((k) => k.c.destroy());
-        const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout });
-        const n = await new Promise((r) => rl.question("Which one? (Ctrl+] leaves it again) ", r));
-        rl.close();
-        hit = rows[n - 1];
-        if (!hit) return ks.forEach((k) => k.c.destroy());
+      try {
+        const there = new Map(ks.flatMap((k) => k.panes.map((p) => [p.id, { k, ...p }])));
+        // Maeve knows more about them, when it is running
+        const known = await ask({ cmd: "list" }).catch(() => []);
+        const rows = [...there.values()].map((p) => {
+          const x = known.find((y) => y.pane === p.id);
+          return { id: p.id, k: p.k, label: x ? [x.workspace, x.agent || x.command || "-", x.state] : [p.title || path.basename(p.cwd || ""), "-", ""], cwd: (x?.cwd || p.cwd || "").replace(os.homedir(), "~") };
+        }).filter((r) => r.id !== surface);
+        if (!rows.length) throw new Error("no terminals are running");
+        let hit;
+        if (rest[0]) {
+          const hits = rows.filter((r) => r.id.startsWith(rest[0]) || r.label[0].toLowerCase() === rest[0].toLowerCase());
+          if (hits.length !== 1) throw new Error(hits.length ? `several terminals match "${rest[0]}": use an id` : `no terminal "${rest[0]}" (see: maeve attach)`);
+          [hit] = hits;
+        } else {
+          rows.forEach((r, i) => console.log(`${String(i + 1).padStart(3)}  ${r.id.slice(0, 6)}  ${r.label[0].slice(0, 28).padEnd(28)}  ${r.label[1].slice(0, 16).padEnd(16)}  ${r.label[2].padEnd(11)}  ${r.cwd}`));
+          if (!process.stdin.isTTY) return;
+          const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout });
+          const n = await new Promise((r) => rl.question("Which one? (Ctrl+] leaves it again) ", r));
+          rl.close();
+          hit = rows[n - 1];
+          if (!hit) return;
+        }
+        if (!process.stdin.isTTY) throw new Error("maeve attach needs a terminal");
+        if (process.env.MAEVE_SURFACE === hit.id) throw new Error("that is this terminal");
+        ks.forEach((k) => k !== hit.k && k.c.destroy());
+        console.log(`[${await attach(hit.k, hit.id)}]`);
+      } finally {
+        ks.forEach((k) => k.c.destroy()); // or they keep this from ending
       }
-      if (!process.stdin.isTTY) throw new Error("maeve attach needs a terminal");
-      if (process.env.MAEVE_SURFACE === hit.id) throw new Error("that is this terminal");
-      ks.forEach((k) => k !== hit.k && k.c.destroy());
-      console.log(`[${await attach(hit.k, hit.id)}]`);
       return;
     }
     case "workspace": {

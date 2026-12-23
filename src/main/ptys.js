@@ -4,6 +4,7 @@
 "use strict";
 const { EventEmitter } = require("events");
 const { spawn } = require("child_process");
+const { createHash } = require("crypto");
 const fs = require("fs");
 const net = require("net");
 const path = require("path");
@@ -16,12 +17,14 @@ const CLEAN = 'for f in /dev/fd/*; do n=${f##*/}; case $n in *[!0-9]*|0|1|2) ;; 
 const BASH = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"].find((f) => fs.existsSync(f));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Emits: data(id, text), exit(id), started(id, {pid, resumed}), failed(id, message). */
+/** Emits: data(id, text, replay: in place of what is shown), exit(id), started(id, {pid, resumed}), failed(id, message). */
 class Ptys extends EventEmitter {
   /** dir: where the keepers' sockets are; execPath: something that runs node scripts. */
   constructor({ dir, execPath = process.execPath, script = path.join(__dirname, "..", "daemon", "ptyd.js") }) {
     super();
     Object.assign(this, { dir, execPath, script });
+    // which keeper this Maeve would start. Not by the file's dates: inside app.asar those are made up
+    this.version = createHash("sha256").update(require("../../package.json").version).update(fs.readFileSync(script)).digest("hex").slice(0, 16);
     this.keepers = new Set();
     this.home = null; // the keeper new terminals go to
     this.panes = new Map(); // id -> {keeper, pid, cwd, adopted}
@@ -63,7 +66,7 @@ class Ptys extends EventEmitter {
           clearTimeout(timer);
           if (m.protocol !== PROTOCOL) return c.destroy(new Error(`speaks protocol ${m.protocol}`));
           k.pid = m.pid;
-          k.current = m.current;
+          k.current = m.version === this.version;
           this.keepers.add(k);
           if (k.current) this.home = k;
           for (const p of m.panes) this.panes.set(p.id, { keeper: k, pid: p.pid, cwd: p.cwd, adopted: true });
@@ -93,7 +96,7 @@ class Ptys extends EventEmitter {
 
   async launch() {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-    const cmd = [this.execPath, this.script, this.dir];
+    const cmd = [this.execPath, this.script, this.dir, this.version];
     const [file0, ...args] = BASH ? [BASH, "-c", CLEAN, "maeve-terminals", ...cmd] : cmd;
     const child = spawn(file0, args, { detached: true, stdio: "ignore", cwd: "/", env });
     let failed = null;
@@ -115,7 +118,7 @@ class Ptys extends EventEmitter {
 
   onEvent(k, m) {
     const p = this.panes.get(m.id);
-    if (m.ev === "data") this.emit("data", m.id, m.data);
+    if (m.ev === "data") this.emit("data", m.id, m.data, !!m.replay);
     else if (m.ev === "started") {
       if (p) p.pid = m.pid;
       this.emit("started", m.id, { pid: m.pid, resumed: !!m.resumed });
