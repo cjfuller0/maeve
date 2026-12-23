@@ -31,6 +31,11 @@ class CodexTurns {
       const end = all.lastIndexOf(10) + 1;
       st.rest = all.subarray(end);
       for (const line of all.toString("utf8", 0, end).split("\n")) {
+        if (/"type":\s*"turn_context"/.test(line)) {
+          const m = line.match(/"cwd":\s*("(?:\\.|[^"\\])*")/);
+          if (m) st.dir = JSON.parse(m[1]);
+          continue;
+        }
         if (!/"type":\s*"(task_started|task_complete|turn_aborted)"/.test(line)) continue;
         try {
           const d = JSON.parse(line);
@@ -47,6 +52,11 @@ class CodexTurns {
     } finally {
       fs.closeSync(fd);
     }
+  }
+
+  /** The folder the latest turn worked in, if its log has been looked at. */
+  dirOf(file) {
+    return this.files.get(file)?.dir || null;
   }
 
   /** Forget logs nobody has open. */

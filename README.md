@@ -51,15 +51,19 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   hear only from agents that need you, or use your own sound.
 - **Git branch, PR, listening ports** and the foreground command per workspace.
 - **CI status** per workspace, for repos with GitHub Actions: passed, failed (and at which
-  step) or what is running now. Click it to open the run. Needs the `gh` CLI, signed in.
+  step) or what is running now, also when the same commit was pushed to another branch, and when
+  the agent works in another folder than it was started in. Click it to open the run. Needs the `gh` CLI, signed in.
 - **Jira tickets** that a conversation with an agent is about, as links under its workspace. They
   come from Claude Code's and Codex's logs, the screen of other agents, and the branch's name.
   Where your Jira is, Maeve learns from links you paste or your agent's Jira tools; otherwise
   the first click asks (or set `jira-url`). Nothing is sent to Jira. Right-click one that is wrong.
 - **Your look**: a theme or icon for one workspace, see-through windows, the colours of statuses
   and dividers, and *Only the Terminals* to hide everything else.
-- **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, plus the GPU
-  while a local model is loaded (Ollama, llama.cpp, vLLM, LM Studio, MLX and others).
+- **Holidays**: decorations for Halloween, Thanksgiving, Christmas, New Year, Valentine's Day and
+  Easter, each around its date. `holiday` keeps one up all year, or turns them `off`.
+- **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, and the GPU
+  (`show-gpu`: `always`, `never`, or `auto` for only while a local model is loaded in Ollama,
+  llama.cpp, vLLM, LM Studio, MLX and others).
   GPU readings cover NVIDIA and AMD on Linux, and macOS.
 - **Usage panel** (bottom of the sidebar): how much you use Claude, Codex and other vendors
   against each other, over 5 hours to 30 days, and plan limits where available.

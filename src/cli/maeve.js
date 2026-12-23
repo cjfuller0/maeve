@@ -341,7 +341,7 @@ function claudeMessages(ev, surface) {
   const name = ev.hook_event_name;
   const sid = ev.session_id;
   const sess = typeof sid === "string"
-    ? [{ cmd: "claude-session", surface, session_id: sid, ended: name === "SessionEnd", reason: ev.reason }]
+    ? [{ cmd: "claude-session", surface, session_id: sid, ended: name === "SessionEnd", reason: ev.reason, ...(typeof ev.cwd === "string" ? { cwd: ev.cwd } : {}) }]
     : [];
   const status = (value, color, icon) => ({
     cmd: "set-status", surface, key: "claude", value, color, icon, priority: 100, owner: "claude",

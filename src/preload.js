@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld("maeve", {
   onHostSystem: on("system:host"),
   onCommand: on("command"),
   onSound: on("sound"),
+  agentDir: (id, dir) => ipcRenderer.send("agent:dir", id, dir),
   tickets: (panes) => ipcRenderer.invoke("tickets:look", panes),
   reveal: (file) => ipcRenderer.send("files:reveal", file),
   onCertificate: on("browser:cert"),

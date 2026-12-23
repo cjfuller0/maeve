@@ -19,6 +19,7 @@ import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
 import { answer } from "./control.js";
 import { ask } from "./dialog.js";
+import { Holiday } from "./holiday.js";
 import { paneState } from "./control.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
@@ -85,6 +86,8 @@ class App {
 
     this.applyChrome();
     this.buildChrome();
+    this.holiday = new Holiday(this);
+    this.holiday.update();
     this.system = new SystemPanel(this.$system, {
       hosts: () => new Map(this.allWs().filter((ws) => ws.ssh).map((ws) => [ws.ssh, this.links.get(ws.ssh)?.state || "off"])),
       current: () => this.cur?.ssh || null,
@@ -902,6 +905,7 @@ class App {
         if (p) this.notify(p, String(msg.title || ""), String(msg.body || ""), msg.missed, !!msg.finished);
         break;
       case "claude-session":
+        if (p && msg.cwd && !p.ws.ssh) api.agentDir(p.id, String(msg.cwd));
         if (p) this.claudeSession(p, msg);
         break;
       case "rename":
@@ -1275,7 +1279,17 @@ class App {
   }
 
   /** What settings do outside the terminals. */
+  /** What the current workspace is marked with: the user's colour, else a holiday's. */
+  applyChosen() {
+    const own = this.settings["selected-colour"];
+    const colour = own ? resolveColor(own) : this.holiday?.colour;
+    if (colour) document.documentElement.style.setProperty("--chosen", colour);
+    else document.documentElement.style.removeProperty("--chosen");
+  }
+
   applyChrome() {
+    this.applyChosen();
+    this.holiday?.update();
     const s = this.settings;
     for (const side of ["right", "top", "bottom"]) document.body.classList.toggle(`at-${side}`, s["sidebar-position"] === side);
     document.body.classList.toggle("side-flat", this.flat);
@@ -1284,7 +1298,7 @@ class App {
     this.statusColours = readStatusColours(s["status-colours"]).map || {};
     document.body.classList.toggle("no-top", !s["show-top-bar"]);
     const css = document.documentElement.style;
-    for (const [name, value] of [["--divider", s["divider-colour"] && resolveColor(s["divider-colour"])], ["--divider-w", `${s["divider-width"]}px`], ["--chosen", s["selected-colour"] && resolveColor(s["selected-colour"])]]) {
+    for (const [name, value] of [["--divider", s["divider-colour"] && resolveColor(s["divider-colour"])], ["--divider-w", `${s["divider-width"]}px`]]) {
       if (value) css.setProperty(name, value);
       else css.removeProperty(name);
     }

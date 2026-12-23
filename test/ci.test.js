@@ -21,6 +21,12 @@ test("only the newest commit's runs count, and the latest of each workflow", () 
   assert.equal(s.state, "passed");
 });
 
+test("the same commit on main counts, and a job's failure before the run is over", () => {
+  const jobs = [{ name: "mac", status: "completed", conclusion: "failure", steps: [step("Unit tests", "completed", "failure")] }, { name: "linux", status: "in_progress", steps: [] }];
+  const s = summarize([run({ headBranch: "topic" }), run({ headBranch: "main", status: "in_progress", conclusion: "", createdAt: "2026-01-02T00:01:00Z", url: "main-url" })], jobs, "topic");
+  assert.deepEqual([s.state, s.detail, s.url], ["failed", "on main · mac › Unit tests · 1 still going", "main-url"]);
+});
+
 test("a failure outranks what is still running, and says where", () => {
   const s = summarize(
     [run({ status: "in_progress", conclusion: "" }), run({ workflowName: "Lint", conclusion: "failure", url: "lint-url" })],
@@ -65,6 +71,6 @@ test("repos without workflows are never looked up; the others once at a time", a
   ci.get(root, "main");
   await done;
   assert.equal(ci.get(root, "main").state, "passed");
-  assert.equal(calls, 1);
+  assert.equal(calls, 2); // the branch, and its commit elsewhere
   fs.rmSync(root, { recursive: true });
 });

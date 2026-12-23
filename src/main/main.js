@@ -485,6 +485,12 @@ let lastOutput = 0;
 const proxied = new Set(); // ssh hosts with browser panes
 let remoteVendors = new Map(); // pane id -> vendors
 const codexTurns = new CodexTurns();
+/** The repository each pane's agent last worked in: it can be started in one folder, and
+ * then go to another without its terminal following. */
+const agentDirs = new Map();
+function agentDir(id, dir) {
+  if (dir && agentDirs.get(id) !== dir && gitInfo(dir)) agentDirs.set(id, dir);
+}
 let codexLogs = new Map(); // pane id -> its Codex conversation's log
 
 /** What a terminal runs, from a process table. */
@@ -575,8 +581,10 @@ async function tick() {
       if (log) codexLogs.set(id, log.file);
       else codexLogs.delete(id);
       panes[id].ports = procinfo.servers(mine[id], table, (d) => ports.get(d), inherited);
+      if (log) agentDir(id, codexTurns.dirOf(log.file));
+      if (!panes[id].vendors.length) agentDirs.delete(id);
       if (panes[id].cwd) {
-        const gi = gitInfo(panes[id].cwd);
+        const gi = gitInfo(panes[id].cwd) || (agentDirs.has(id) ? gitInfo(agentDirs.get(id)) : null);
         gitByPane[id] = gi ? { branch: gi.branch, 
           pr: settings.values["show-git"] ? prLabel(prs.get(gi.root, gi.branch)) : null,
           ci: settings.values["show-ci"] ? ci.get(gi.root, gi.branch) : null,
@@ -949,6 +957,7 @@ function wireIpc() {
     reloadSettings();
     return { ...settingsState(), error };
   });
+  ipcMain.on("agent:dir", (_e, id, dir) => agentDir(String(id), String(dir)));
   ipcMain.on("files:reveal", (_e, file) => {
     const f = path.resolve(String(file).replace(/^~(?=\/|$)/, HOME));
     if (fs.existsSync(f)) eshell.showItemInFolder(f);

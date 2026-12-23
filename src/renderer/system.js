@@ -1,5 +1,5 @@
 // The system monitor above the usage panel, after btop: a braille-dot graph of recent
-// CPU load, a bar per core, memory, and the GPU while a local model is running.
+// CPU load, a bar per core, memory, and the GPU.
 import { el } from "./util.js";
 
 const DOT = 3; // dot spacing: one column per sample
@@ -97,10 +97,11 @@ export class SystemPanel {
     if (d.gpus) {
       const what = d.models.join(", ");
       d.gpus.forEach((g, i) => parts.push(el("div.sys-gpu",
-        this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
+        this.head(d.gpus.length > 1 ? `GPU ${i + 1}` : "GPU", what || g.name, g.load, g.temp, `${g.name}${what ? `; a local model is running in ${what}` : ""}`),
         this.graph(m.gpu.get(`${i} ${g.name}`), `${g.name} load over the last few minutes`),
         g.memUsed === null ? null : this.meter(g.memTotal ? "VRAM" : "Mem", g.memUsed, g.memTotal))));
-      if (!d.gpus.length) {
+      // nothing to read: worth saying only when a model should be using one
+      if (!d.gpus.length && what) {
         parts.push(el("div.sys-gpu", el("div.sys-head", el("span.sys-title", { text: "GPU" }), el("span.sys-what", { text: what })),
           el("div.sys-none", { text: "This computer's GPU can't be read" })));
       }

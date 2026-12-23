@@ -15,6 +15,12 @@ test("system monitor: CPU always, GPU while a local model runs, off by setting",
   await until(() => /CPU.*\d+%.*Mem.*GB/.test(document.querySelector(".sys").textContent));
   assert.equal(await win.evaluate(() => document.querySelector(".sys").nextElementSibling.className), "usage");
 
+  // the GPU as well, where there is one that can be read (not on a CI machine)
+  const readable = await app.evaluate(async () => { const { sysfsGpus } = process.mainModule.require("./system"); return process.platform === "linux" && sysfsGpus().length > 0; }).catch(() => false);
+  if (readable) await until(() => /GPU.*\d+%/.test(document.querySelector(".sys-gpu")?.textContent || ""));
+  await win.evaluate(() => window.__maeve.changeSettings({ "show-gpu": "auto" }));
+  await until(() => !document.querySelector(".sys-gpu"));
+
   await type(win, `${fake}\r`);
   await until(() => /GPU.*llama\.cpp/.test(document.querySelector(".sys-gpu")?.textContent || ""));
   await new Promise((r) => setTimeout(r, 6000));

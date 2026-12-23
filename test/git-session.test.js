@@ -50,7 +50,7 @@ esac
   assert.equal(prLabel(await got(PRCache, d, "topic")), "#3 merged");
   assert.equal((await got(CICache, d, "topic")).detail, "test › Unit tests");
   assert.deepEqual(fs.readFileSync(path.join(d, "calls"), "utf8").trim().split("\n").map((l) => l.split(" ").slice(0, 4).join(" ")),
-    [`${d}: pr view --json`, `${d}: run list --branch=topic`, `${d}: run view 9`]);
+    [`${d}: pr view --json`, `${d}: run list --branch=topic`, `${d}: run list --commit=abcdef123`, `${d}: run view 9`]);
   assert.equal(new PRCache(gh, () => assert.fail("looked up")).get(d, "main"), null);
   assert.equal(new CICache(null, () => assert.fail("looked up")).get(d, "main"), null);
 });

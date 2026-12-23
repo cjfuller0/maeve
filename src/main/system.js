@@ -147,11 +147,29 @@ function coresHere() {
   }
 }
 
+/** Linux: whether every NVIDIA card is asleep, as in a laptop on its other card. Asking
+ * nvidia-smi would wake it. */
+function nvidiaAsleep(root = "/sys/bus/pci/devices") {
+  const read = (...p) => {
+    try {
+      return fs.readFileSync(path.join(root, ...p), "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const cards = list(root).filter((d) => read(d, "vendor") === "0x10de" && read(d, "class").startsWith("0x03"));
+  return cards.length > 0 && cards.every((d) => read(d, "power", "runtime_status") === "suspended");
+}
+
 // ---------------------------------------------------------------- sampling
+const NAP_MS = 20_000; // between looks at an idle card in a laptop, so that it can fall asleep
+
 class SystemMonitor {
   constructor({ nvidiaSmi = null } = {}) {
     this.nvidiaSmi = nvidiaSmi;
     this.nvidiaRetry = 0;
+    this.nvidia = []; // as last read
+    this.laptop = !IS_MAC && list("/sys/class/power_supply").some((n) => /^BAT/.test(n));
     this.last = os.cpus();
     this.real = coresHere();
     this.tempFile = IS_MAC ? null : cpuTempFile();
@@ -160,14 +178,18 @@ class SystemMonitor {
   async gpus() {
     if (IS_MAC) return parseIoreg(await run("ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]));
     const out = sysfsGpus();
-    if (this.nvidiaSmi && Date.now() > this.nvidiaRetry) {
+    if (this.nvidiaSmi && this.laptop && nvidiaAsleep()) {
+      this.nvidia = this.nvidia.map((g) => ({ ...g, load: 0, temp: null }));
+      this.nvidiaRetry = 0;
+    } else if (this.nvidiaSmi && Date.now() > this.nvidiaRetry) {
       const found = parseNvidia(await run(this.nvidiaSmi,
         ["--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"]));
       // installed without a card or driver: don't start it every time
       if (!found.length) this.nvidiaRetry = Date.now() + 60_000;
-      out.unshift(...found);
+      else if (this.laptop && found.every((g) => !g.load)) this.nvidiaRetry = Date.now() + NAP_MS;
+      this.nvidia = found;
     }
-    return out;
+    return [...this.nvidia, ...out];
   }
 
   /** gpu: also read the GPUs (otherwise gpus is null). */
@@ -189,4 +211,4 @@ class SystemMonitor {
   }
 }
 
-module.exports = { SystemMonitor, modelRuntime, localModels, coreLoads, realCores, parseNvidia, parseIoreg, parseVmStat, sysfsGpus };
+module.exports = { SystemMonitor, modelRuntime, localModels, coreLoads, realCores, parseNvidia, parseIoreg, parseVmStat, sysfsGpus, nvidiaAsleep };

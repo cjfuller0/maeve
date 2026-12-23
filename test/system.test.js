@@ -40,6 +40,22 @@ test("macOS: ioreg and vm_stat", () => {
   assert.equal(s.parseVmStat(vm), 140 * 16384);
 });
 
+test("Linux: a sleeping NVIDIA card is let be", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-pci-"));
+  const put = (dev, vendor, cls, status) => {
+    fs.mkdirSync(path.join(d, dev, "power"), { recursive: true });
+    for (const [f, v] of [["vendor", vendor], ["class", cls], ["power/runtime_status", status]]) fs.writeFileSync(path.join(d, dev, f), `${v}\n`);
+  };
+  put("a", "0x8086", "0x030000", "active");
+  assert.equal(s.nvidiaAsleep(d), false, "none there");
+  put("b", "0x10de", "0x030200", "suspended");
+  put("c", "0x10de", "0x040300", "active"); // its sound
+  assert.equal(s.nvidiaAsleep(d), true);
+  put("b", "0x10de", "0x030200", "active");
+  assert.equal(s.nvidiaAsleep(d), false);
+  fs.rmSync(d, { recursive: true });
+});
+
 test("Linux: amdgpu's files; cards without a load reading are left out", () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-drm-"));
   const put = (f, v) => { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), v); };
