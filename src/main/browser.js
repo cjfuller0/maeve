@@ -9,6 +9,8 @@ const PARTITION = "persist:browser"; // its own cookies, away from the app's win
 const isWeb = (url) => /^(https?|about|data|blob|file|view-source):/i.test(url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const trusted = new Set(); // "host fingerprint": certificates the user said to accept, until Maeve quits
+
 const ready = new Set(); // partitions set up below
 
 function prepare(partition) {
@@ -34,7 +36,7 @@ async function through(host, port) {
 }
 
 /** Rules for every <webview>: no privileges, whatever the tag says. */
-function guard(win, own = () => ({})) {
+function guard(win, own = () => ({}), signIn = async () => null) {
   prepare(PARTITION);
   win.webContents.on("will-attach-webview", (e, prefs, params) => {
     delete prefs.preload;
@@ -48,6 +50,19 @@ function guard(win, own = () => ({})) {
       if (features && isWeb(url)) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
       if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
       return { action: "deny" };
+    });
+    wc.on("certificate-error", (e, url, error, cert, done) => {
+      const { host } = new URL(url);
+      e.preventDefault();
+      const ok = trusted.has(`${host} ${cert.fingerprint}`);
+      done(ok);
+      if (!ok && !win.isDestroyed()) win.webContents.send("browser:cert", wc.id, { host, error, fingerprint: cert.fingerprint, issuer: cert.issuerName, subject: cert.subjectName });
+    });
+    wc.on("login", (e, details, info, done) => {
+      if (info.isProxy) return;
+      e.preventDefault();
+      signIn({ cmd: "login", host: `${info.host}${[80, 443].includes(info.port) ? "" : `:${info.port}`}`, realm: info.realm, safe: /^https:/i.test(details.url) || /^(localhost|127\.|\[?::1)/.test(info.host) })
+        .then((r) => (r?.ok?.password == null ? done() : done(r.ok.user, r.ok.password)));
     });
     wc.on("before-input-event", (e, input) => {
       if (input.type !== "keyDown") return;
@@ -212,6 +227,21 @@ const IS = {
 };
 
 const OPS = {
+  /** What can be clicked and shows, for the hints: [[x, y, width, height]] as JSON. */
+  async clickable(wc) {
+    return JSON.stringify(await evaluate(wc, `[...document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary, label[for], [onclick], [contenteditable=''], [contenteditable=true], [tabindex]:not([tabindex='-1']), [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=switch], [role=option], [role^=menuitem]")].flatMap((e) => {
+      const r = [...e.getClientRects()].find((r) => r.width > 3 && r.height > 3 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth);
+      if (!r || e.matches(":disabled") || !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return [];
+      const x = Math.min(innerWidth - 1, Math.max(0, r.left) + Math.min(r.width, 200) / 2), y = Math.min(innerHeight - 1, Math.max(0, r.top) + Math.min(r.height, 60) / 2);
+      const top = document.elementFromPoint(x, y);
+      return top && (e.contains(top) || top.contains(e)) ? [[r.left, r.top, x, y]] : [];
+    }).slice(0, 676)`));
+  },
+  async clickAt(wc, _st, [x, y]) {
+    const at = { x: +x, y: +y, button: "left", clickCount: 1 };
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await cdp(wc, "Input.dispatchMouseEvent", { ...at, type, ...(type === "mouseMoved" ? { button: "none", clickCount: 0 } : {}) });
+    return "";
+  },
   async dblclick(wc, st, [ref], end) {
     const node = await target(wc, st, ref);
     await click(wc, node);
@@ -387,4 +417,6 @@ async function drive(id, op, args = [], timeout = 30) {
   }
 }
 
-module.exports = { guard, through, drive, PARTITION };
+const trust = (host, fingerprint) => trusted.add(`${host} ${fingerprint}`);
+
+module.exports = { trust, guard, through, drive, PARTITION };

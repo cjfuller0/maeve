@@ -105,6 +105,11 @@ const COMMANDS = {
 
   read(app, m) {
     const p = findPane(app, m.pane);
+    if (m.last) {
+      const last = p.marks?.last();
+      if (!last) throw new Error("no command has run there since Maeve opened (or its shell doesn't say: bash, zsh and fish do)");
+      return { text: last.output, last: { command: last.command, code: last.code, running: last.running } };
+    }
     return { text: p.text(m.all ? Infinity : m.lines || 0) };
   },
 
@@ -137,6 +142,14 @@ const COMMANDS = {
     return { text: await ask({ title: "SSH", text, secret: true, ok: "Continue" }) };
   },
 
+  /** A site wants a name and password (HTTP's own way, not a form). */
+  async login(_app, m) {
+    const text = `${m.host} wants a name and password${m.realm ? ` for "${String(m.realm).slice(0, 80)}"` : ""}.${m.safe ? "" : " The connection isn't encrypted: others on the way can read them."}`;
+    const user = await ask({ title: "Sign in", text, input: true, placeholder: "Name", ok: "Continue" });
+    const password = user == null ? null : await ask({ title: "Sign in", text: `The password of ${user} on ${m.host}`, secret: true, ok: "Sign in" });
+    return password == null ? {} : { user, password };
+  },
+
   /** open: a page beside a pane. Anything else is done in the page (src/main/browser.js). */
   async browser(app, m) {
     if (m.op === "open") {
@@ -151,6 +164,7 @@ const COMMANDS = {
     const p = m.pane ? findPane(app, m.pane) : null;
     const page = p?.kind === "browser" ? p : p?.ws.panes.find((x) => x.kind === "browser");
     if (!page) throw new Error("no browser pane there (open one with: maeve browser open URL)");
+    if (m.op === "size") return { text: page.setSize(m.args[0] || "") };
     const args = m.op === "goto" ? [toUrl(m.args[0] || "")] : m.args;
     const r = await page.drive(m.op, args, m.timeout);
     if (r.error) throw new Error(r.error);

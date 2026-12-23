@@ -22,6 +22,7 @@ const USAGE = `usage:
   maeve send PANE TEXT                  type TEXT there and press Enter (--no-enter: don't)
   maeve key PANE KEY...                 press keys: enter, escape, up, ctrl-c, ...
   maeve read PANE [--lines N|--all]     its screen, with N lines of scrollback or all of it
+  maeve read PANE --last [--json]       what its last command printed (--json: and its exit code)
   maeve wait PANE [--timeout SECONDS]   until it is idle, or needs input (exit code 3)
   maeve wait PANE --for TEXT [--now] | --closed
                                         until TEXT appears (--now: or is there), or it closes
@@ -49,6 +50,7 @@ const USAGE = `usage:
   maeve browser get text|html|value|attr|box|count REF [NAME] | is visible|enabled|checked REF
   maeve browser network [TEXT] | cookies [clear] | dialog [accept [TEXT] | dismiss]
   maeve browser goto URL | back | forward | reload | url | text | wait [TEXT]
+  maeve browser size phone|tablet|laptop|WIDTHxHEIGHT|fit
   maeve browser eval JS | console | screenshot [FILE] [--full] | cdp METHOD [JSON]
                                         (maeve browser PANE ... for another pane's page)
   maeve rename NAME                     rename this workspace
@@ -494,8 +496,9 @@ async function main(argv) {
       return;
     }
     case "read": {
-      const a = parse(rest.filter((x) => x !== "--all"), ["lines"]);
-      const r = await ask({ cmd, pane: a._[0], all: rest.includes("--all"), lines: parseInt(a.lines, 10) || 0 });
+      const a = parse(rest.filter((x) => x !== "--all" && x !== "--last" && x !== "--json"), ["lines"]);
+      const r = await ask({ cmd, pane: a._[0], all: rest.includes("--all"), last: rest.includes("--last"), lines: parseInt(a.lines, 10) || 0 });
+      if (r.last && rest.includes("--json")) return console.log(JSON.stringify({ ...r.last, output: r.text }, null, 2));
       return console.log(r.text);
     }
     case "wait": {

@@ -355,6 +355,9 @@ body.at-right { flex-direction: row-reverse; }
 .rv-write textarea { width: 100%; resize: vertical; padding: 6px 9px; border: 1px solid var(--ring); border-radius: 7px; background: var(--deep); color: var(--fg); font: inherit; outline: none; }
 .pal-back { padding-top: 10vh; }
 .pal { width: min(560px, 92vw); padding: 10px; gap: 8px; }
+.pal.wide { width: min(780px, 94vw); }
+.pal-head { padding: 8px 10px 3px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.pal-name.code { font: 12px "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
 .pal-list { max-height: 50vh; overflow: auto; }
 .pal-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: default; }
 .pal-item.on { background: var(--sel); }
@@ -449,6 +452,8 @@ body.at-right { flex-direction: row-reverse; }
 .br-url:focus { border-color: var(--ring); }
 .br-slot { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .br-view { position: absolute; background: #fff; }
+.hints { position: absolute; z-index: 9; overflow: hidden; outline: none; }
+.hint { position: absolute; padding: 0 4px; border: 1px solid #b38f00; border-radius: 3px; background: #ffe14d; color: #222; font: bold 11px/15px monospace; text-transform: uppercase; }
 body.resizing .br-view { pointer-events: none; }
 .br-fail { display: flex; flex-direction: column; gap: 10px; align-items: center; padding: 20px; text-align: center; color: var(--muted); overflow-wrap: anywhere; }
 .br-fail b { color: var(--fg); }

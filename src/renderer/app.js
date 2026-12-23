@@ -19,6 +19,7 @@ import { ask } from "./dialog.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
 import { Palette } from "./palette.js";
+import { SearchPanel } from "./search.js";
 import { copyMode } from "./copymode.js";
 import { AlertsPanel } from "./alerts.js";
 import { SettingsPanel } from "./settings-panel.js";
@@ -112,6 +113,7 @@ class App {
       svgIcon("bell"), this.$bellCount);
     this.picker = new ThemePicker(this);
     this.palette = new Palette(this);
+    this.everywhere = new SearchPanel(this);
     this.settingsPanel = new SettingsPanel(this);
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
@@ -212,6 +214,9 @@ class App {
     api.onHostSystem((host, data) => this.system.update(data, host));
     api.onUsage((data) => this.usage.update(data));
     api.onSettings((st) => { this.applySettings(st); this.settingsPanel.refresh(); });
+    api.onCertificate((id, cert) => {
+      for (const p of this.panesById.values()) if (p.kind === "browser" && p.pageId() === id) p.certificate = cert;
+    });
     api.onSound((url) => new Audio(url).play().catch((e) => console.error("maeve: sound-file:", e.message)));
     api.onCommand((cmd, arg) => this.command(cmd, arg));
     api.onFocusPane((id) => {
@@ -1060,6 +1065,22 @@ class App {
       "clear": () => p?.term?.clear(),
       "open-browser": () => this.openBrowser(),
       "find": () => p && this.openFind(p),
+      "prev-prompt": () => p?.marks?.jump(-1),
+      "next-prompt": () => p?.marks?.jump(1),
+      "copy-output": () => {
+        const last = p?.marks?.last();
+        if (!last) return p?.term && this.notify(p, "", "No command has run here since Maeve opened");
+        navigator.clipboard.writeText(last.output);
+        p.flash();
+      },
+      "select-output": () => {
+        // the one at the top of the screen; at the foot of the scrollback, the last
+        const buf = p?.term?.buffer.active;
+        const c = buf && (buf.viewportY < buf.baseY ? p.marks.at(buf.viewportY) : p.marks.last());
+        if (c?.output) p.term.selectLines(c.from, c.to);
+      },
+      "browser-hints": () => p?.kind === "browser" && p.hints(),
+      "search-everywhere": () => this.everywhere.open(),
       "find-next": () => p?.search && (this.lastFind ? p.search.findNext(this.lastFind) : this.openFind(p)),
       "find-prev": () => p?.search && (this.lastFind ? p.search.findPrevious(this.lastFind) : this.openFind(p)),
       "font-bigger": () => scale(this.fontScale + 0.1),
@@ -1220,7 +1241,7 @@ class App {
     document.body.classList.toggle("light", !t.dark);
     if (t.fx) document.body.dataset.fx = t.fx;
     else delete document.body.dataset.fx;
-    for (const p of this.panesById.values()) if (p.term) p.term.options.theme = t.term;
+    for (const p of this.panesById.values()) if (p.term) p.setTheme(t);
     this.system.draw(); // its colours are read from the theme
     api.setWindowBg(t.vars["--bg"]);
   }

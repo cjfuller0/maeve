@@ -19,6 +19,7 @@ const { claudeMessages, firstWords } = require("../cli/maeve");
 const { CICache } = require("./ci");
 const { Usage } = require("./usage");
 const { CodexTurns } = require("./codex-log");
+const { History } = require("./history");
 const { Ptys } = require("./ptys");
 const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
@@ -218,13 +219,13 @@ function tellListeners(ev) {
 /** Pass on a message that wants an answer (see src/renderer/control.js). */
 const asked = new Map(); // number -> resolve
 let asks = 0;
-function askWindow(w, msg, c) {
+function askWindow(w, msg, c = null) {
   return new Promise((resolve) => {
     if (!w || w.isDestroyed()) return resolve({ error: "Maeve is closing" });
     const n = ++asks;
     asked.set(n, resolve);
     const gone = () => { asked.delete(n); resolve({ error: "that window was closed" }); };
-    c.on("close", gone);
+    c?.on("close", gone);
     w.once("closed", gone);
     tellWin(w, "sock:request", n, msg);
   });
@@ -328,7 +329,7 @@ function createWindow(saved, extra = false) {
   browser.guard(w, () => {
     const keys = shortcuts(IS_MAC, settings.values.shortcuts);
     return Object.fromEntries(IN_BROWSER.map((c) => [c, keys[c]]));
-  });
+  }, (msg) => askWindow(w, msg));
   if (b?.maximized) w.maximize();
   w.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   w.once("ready-to-show", () => w.show());
@@ -854,6 +855,7 @@ function wireIpc() {
       return { error: e.message };
     }
   });
+  ipcMain.on("browser:trust", (_e, host, fingerprint) => browser.trust(String(host), String(fingerprint)));
   ipcMain.handle("browser:through", (_e, host) => {
     proxied.add(host);
     return browser.through(host, remotes.host(host).proxy);
@@ -903,6 +905,8 @@ function wireIpc() {
     setTimeout(() => resolve({ ok: true }), 3000); // one that stays open is fine
     p.unref();
   }));
+  const history = new History(HOME);
+  ipcMain.handle("history:search", (_e, q) => history.search(String(q)));
   ipcMain.on("badge", (e, own) => {
     const entry = wins.get(e.sender.id);
     if (entry) entry.unread = own;

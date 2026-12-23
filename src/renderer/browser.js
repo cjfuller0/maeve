@@ -50,12 +50,29 @@ function offer() {
   list.replaceChildren(...all.map(([u, p]) => el("option", { value: u, label: `${p.star ? "★ " : ""}${p.title}` })));
 }
 
+const SIZES = { phone: [390, 844], tablet: [820, 1180], laptop: [1280, 800] };
+
+/** "phone" or "390x844" -> [390, 844]; null for anything else. */
+export function readSize(text) {
+  if (Object.hasOwn(SIZES, text || "")) return SIZES[text];
+  const m = String(text || "").match(/^(\d{2,4})x(\d{2,4})$/i);
+  return m && +m[1] >= 100 && +m[2] >= 100 ? [+m[1], +m[2]] : null;
+}
+
+/** n names of one or two letters, none the start of another; easy ones first. */
+export function hintNames(n) {
+  const keys = [..."fjdkslaghrueiwotyvbncmxpqz"];
+  if (n <= keys.length) return keys.slice(0, n);
+  return keys.flatMap((a) => keys.map((b) => a + b)).slice(0, n);
+}
+
 export class BrowserPane {
-  constructor(ws, { id, url }, app) {
+  constructor(ws, { id, url, size }, app) {
     Object.assign(this, {
       kind: "browser", ws, app, id: /^[0-9a-f]{12}$/.test(id || "") ? id : newId(), url: url || "about:blank",
       status: {}, procs: [], vendors: [], unreadAt: 0, title: "", osc: null, fg: null, asking: null, claude: null, lastOutput: 0,
     });
+    this.size = readSize(size); // [width, height] of a device, or null: as large as the pane
     const btn = (text, title, fn) => el("button.tool.br-btn", { text, title, "aria-label": title, on: { click: fn } });
     this.$back = btn("‹", "Back", () => this.view.goBack());
     this.$fwd = btn("›", "Forward", () => this.view.goForward());
@@ -76,6 +93,7 @@ export class BrowserPane {
       el("div.br-bar", this.$back, this.$fwd, this.$reload, this.$url,
         (this.$star = btn("☆", "Bookmark", () => this.bookmark())),
         btn("↗", "Open in your own browser", () => api.openExternal(this.url)),
+        btn("▯", "Size: as on a phone or tablet", () => this.sizeMenu()),
         btn("⚙", "Developer tools", () => this.view.openDevTools()),
         btn("✕", "Close", () => this.hangup())),
       this.$slot);
@@ -110,6 +128,7 @@ export class BrowserPane {
       this.app.saveSoon();
     };
     at("did-navigate", moved);
+    at("dom-ready", () => { this.shown = true; this.refit(); });
     at("did-navigate-in-page", moved);
     at("page-title-updated", (e) => { this.title = e.title; visited(this.url, e.title); this.lastOutput = Date.now(); this.app.refreshSoon(); });
     at("did-start-loading", () => this.busy(true));
@@ -118,7 +137,7 @@ export class BrowserPane {
       if (!e.isMainFrame || e.errorCode === -3) return;
       this.url = e.validatedURL;
       this.$url.value = this.shownUrl();
-      this.fail(`Could not open ${e.validatedURL}`, e.errorDescription);
+      this.fail(`Could not open ${e.validatedURL}`, e.errorDescription, /ERR_CERT/.test(e.errorDescription) && this.certificate);
     });
     at("render-process-gone", () => this.fail("This page crashed", ""));
     at("focus", () => this.app.onPaneFocus(this));
@@ -138,9 +157,11 @@ export class BrowserPane {
     }
   }
 
-  fail(what, why) {
+  fail(what, why, cert = null) {
     this.view.style.visibility = "hidden";
     this.$slot.replaceChildren(el("div.br-fail", el("b", { text: what }), why ? el("div", { text: why }) : null,
+      cert ? el("div", { text: `Nobody vouches for this being ${cert.host}. That is usual for a server of your own; anywhere else, someone may be in between. It says it is ${cert.subject || "nobody"}, from ${cert.issuer || "nobody"}.` }) : null,
+      cert ? el("button.set-btn", { text: "Open it anyway, until Maeve quits", on: { click: () => { api.trustCertificate(cert.host, cert.fingerprint); this.go(this.url); } } }) : null,
       el("button.set-btn", { text: "Try again", on: { click: () => this.go(this.url) } })));
   }
 
@@ -207,7 +228,82 @@ export class BrowserPane {
     const a = this.body.getBoundingClientRect();
     const b = this.$slot.getBoundingClientRect();
     if (!b.width) return;
-    Object.assign(this.view.style, { left: `${b.left - a.left}px`, top: `${b.top - a.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+    const [w, h] = this.size || [b.width, b.height];
+    const by = Math.min(1, b.width / w, b.height / h); // one that doesn't fit is shown smaller
+    const box = { width: w * by, height: h * by };
+    Object.assign(this.view.style, { left: `${b.left - a.left + (b.width - box.width) / 2}px`, top: `${b.top - a.top + (b.height - box.height) / 2}px`, width: `${box.width}px`, height: `${box.height}px` });
+    if (this.shown && (by !== 1 || this.zoomed)) {
+      this.view.setZoomFactor(by);
+      this.zoomed = by !== 1;
+    }
+  }
+
+  /** Show the page as on a device: phone, tablet, laptop, 390x844, or fit. */
+  setSize(text) {
+    if (text) {
+      this.size = readSize(text);
+      if (!this.size && text !== "fit") throw new Error(`"${text}" is not a size (${Object.keys(SIZES).join(", ")}, WIDTHxHEIGHT, or fit)`);
+      this.refit();
+      this.app.saveSoon();
+    }
+    return this.size ? this.size.join("x") : "fit";
+  }
+
+  async sizeMenu() {
+    const now = this.setSize("");
+    const id = await api.popupMenu([["fit", "As Large as the Pane"], ["phone", "Phone"], ["tablet", "Tablet"], ["laptop", "Laptop"]].map(([k, label]) => {
+      const s = SIZES[k]?.join("x") || k;
+      return { id: s, label: `${s === now ? "✓ " : ""}${label}${SIZES[k] ? ` (${SIZES[k].join(" × ")})` : ""}` };
+    }));
+    if (id) this.setSize(id);
+  }
+
+  pageId() {
+    try {
+      return this.view.getWebContentsId();
+    } catch {
+      return null; // not there yet
+    }
+  }
+
+  /** Letters on everything that can be clicked: typing them clicks it. They are drawn over
+   * the page, not in it. */
+  async hints() {
+    this.$hints?.end();
+    const r = await this.drive("clickable", []);
+    if (r.error) return;
+    const spots = JSON.parse(r.ok);
+    if (!spots.length) return;
+    const zoom = this.view.getZoomFactor();
+    const names = hintNames(spots.length);
+    const signs = spots.map(([x, y], i) => el("span.hint", { text: names[i], style: { left: `${Math.max(0, x * zoom)}px`, top: `${Math.max(0, y * zoom)}px` } }));
+    const box = el("div.hints", { tabindex: "-1", style: { left: this.view.style.left, top: this.view.style.top, width: this.view.style.width, height: this.view.style.height } }, signs);
+    let typed = "";
+    box.end = () => {
+      if (this.$hints !== box) return; // taking it away also blurs it
+      this.$hints = null;
+      box.remove();
+    };
+    box.addEventListener("blur", box.end);
+    box.addEventListener("keydown", async (e) => {
+      if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Backspace") typed = typed.slice(0, -1);
+      else if (/^[a-z]$/i.test(e.key) && names.some((n) => n.startsWith(typed + e.key.toLowerCase()))) typed += e.key.toLowerCase();
+      else {
+        box.end();
+        return this.view.focus();
+      }
+      const i = names.indexOf(typed);
+      if (i < 0) return signs.forEach((s, k) => (s.hidden = !names[k].startsWith(typed)));
+      box.end();
+      this.view.focus();
+      this.drive("clickAt", spots[i].slice(2));
+    });
+    this.$hints = box;
+    this.body.append(box);
+    box.focus();
   }
 
   focus() {
@@ -238,7 +334,7 @@ export class BrowserPane {
   }
 
   serialize() {
-    return { id: this.id, browser: this.url };
+    return { id: this.id, browser: this.url, ...(this.size ? { size: this.size.join("x") } : {}) };
   }
 
   hangup() {

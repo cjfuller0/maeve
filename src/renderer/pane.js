@@ -12,6 +12,7 @@ import { acceptDrops, pasteImage } from "./drop.js";
 import { pressed, optionIsAlt } from "../shared/keys.js";
 import { agentActivity } from "../shared/activity.js";
 import { readQuestion } from "../shared/question.js";
+import { Marks } from "../shared/marks.js";
 
 const api = window.maeve;
 
@@ -60,6 +61,7 @@ export class Pane {
       drawBoldTextInBrightColors: false,
       smoothScrollDuration: 0,
     });
+    this.dark = app.theme.dark;
     this.fit = new FitAddon();
     this.search = new SearchAddon();
     this.term.loadAddon(this.fit);
@@ -96,6 +98,16 @@ export class Pane {
       this.title = t;
       app.refreshSoon();
     });
+    this.marks = new Marks(this.term);
+    // whether the theme is dark: asked with CSI ? 996 n, or told on each change (mode 2031)
+    const csi = (final, fn) => this.term.parser.registerCsiHandler({ prefix: "?", final }, (params) => fn(params.flat()));
+    csi("n", ([what]) => what === 996 && (this.sayScheme(), true));
+    for (const [final, on] of [["h", true], ["l", false]]) {
+      csi(final, (modes) => {
+        if (modes.includes(2031)) this.wantsScheme = on;
+        return false;
+      });
+    }
     // OSC 9;4 progress (ConEmu / Windows Terminal), OSC 9 and 777 notifications
     this.term.parser.registerOscHandler(9, (data) => {
       const m = data.match(/^4;(\d)(?:;(\d+))?/);
@@ -310,6 +322,17 @@ export class Pane {
   /** Whether a full-screen program (vim, less, htop) is in it. */
   get fullScreen() {
     return this.term.buffer.active.type === "alternate";
+  }
+
+  sayScheme() {
+    if (!this.replaying) api.write(this.id, `\x1b[?997;${this.app.theme.dark ? 1 : 2}n`);
+  }
+
+  setTheme(theme) {
+    const was = this.dark;
+    this.term.options.theme = theme.term;
+    this.dark = theme.dark;
+    if (this.wantsScheme && was !== theme.dark) this.sayScheme();
   }
 
   applySettings(px) {
