@@ -65,7 +65,7 @@ function guard(win, own = () => ({})) {
 const states = new Map(); // webContents id -> {log, refs, attached}
 
 function watch(wc) {
-  const st = { log: [], refs: new Map() };
+  const st = { log: [], refs: new Map(), net: [], answer: { accept: false }, dialog: "" };
   states.set(wc.id, st);
   const add = (level, text) => {
     st.log.push({ level, text: String(text).slice(0, 4000), t: Date.now() });
@@ -80,6 +80,19 @@ function watch(wc) {
 async function cdp(wc, method, params = {}) {
   if (!wc.debugger.isAttached()) {
     wc.debugger.attach("1.3");
+    const st = states.get(wc.id);
+    const open = new Map();
+    wc.debugger.on("message", (_e, method, p) => {
+      if (method === "Network.requestWillBeSent") open.set(p.requestId, { url: p.request.url.slice(0, 500), method: p.request.method, type: p.type || "Other", t: p.timestamp });
+      else if (/^Network\.(responseReceived|loadingFailed)$/.test(method)) {
+        const r = open.get(p.requestId);
+        if (!r) return;
+        open.delete(p.requestId);
+        st.net.push({ ...r, status: p.response?.status, error: p.errorText, ms: Math.round((p.timestamp - r.t) * 1000) });
+        if (st.net.length > 300) st.net.shift();
+      }
+    });
+    await wc.debugger.sendCommand("Network.enable");
     // typing needs a page that thinks it has the focus; the user's is somewhere else
     await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   }
@@ -181,7 +194,76 @@ async function loaded(wc, end) {
   }
 }
 
+/** Call a function on an element: {error} from it is an error here. */
+async function call(wc, node, fn, ...args) {
+  const { object } = await cdp(wc, "DOM.resolveNode", { backendNodeId: node });
+  const r = await cdp(wc, "Runtime.callFunctionOn", { objectId: object.objectId, returnByValue: true, functionDeclaration: fn, arguments: args.map((value) => ({ value })) });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+}
+
+const GET = {
+  text: "function () { return this.innerText ?? this.textContent }", html: "function () { return this.outerHTML }", value: "function () { return this.value ?? '' }",
+  attr: "function (n) { return this.getAttribute(n) ?? '' }", box: "function () { const r = this.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(' ') }",
+};
+const IS = {
+  visible: "function () { return this.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && this.getClientRects().length > 0 }",
+  enabled: "function () { return !this.matches(':disabled') }", checked: "function () { return this.checked === true || this.getAttribute('aria-checked') === 'true' }",
+};
+
 const OPS = {
+  async dblclick(wc, st, [ref], end) {
+    const node = await target(wc, st, ref);
+    await click(wc, node);
+    await click(wc, node, 2);
+    await loaded(wc, end);
+    return "";
+  },
+  async hover(wc, st, [ref]) {
+    const backendNodeId = await target(wc, st, ref);
+    await cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
+    const { quads } = await cdp(wc, "DOM.getContentQuads", { backendNodeId });
+    if (!quads.length) throw new Error("it isn't visible");
+    const [q] = quads;
+    await cdp(wc, "Input.dispatchMouseEvent", { type: "mouseMoved", x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 });
+    return "";
+  },
+  async get(wc, st, [what, ref, name]) {
+    if (what === "title") return wc.getTitle();
+    if (what === "count") return String(await evaluate(wc, `document.querySelectorAll(${JSON.stringify(ref || "")}).length`));
+    if (!Object.hasOwn(GET, what || "") || !ref) throw new Error("usage: get text|html|value|attr|box|count REF [ATTRIBUTE], or get title");
+    return call(wc, await target(wc, st, ref), GET[what], name);
+  },
+  async is(wc, st, [what, ref]) {
+    if (!Object.hasOwn(IS, what || "") || !ref) throw new Error("usage: is visible|enabled|checked REF");
+    return String(await call(wc, await target(wc, st, ref), IS[what]));
+  },
+  async scroll(wc, st, [to]) {
+    if (/^(up|down|top|bottom)$/.test(to || "")) await evaluate(wc, `scrollTo(0, { up: scrollY - innerHeight * 0.8, down: scrollY + innerHeight * 0.8, top: 0, bottom: document.documentElement.scrollHeight }.${to})`);
+    else await cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId: await target(wc, st, to || "") });
+    return "";
+  },
+  /** What the page asked the network for since the last look. */
+  network(_wc, st, [filter]) {
+    const lines = st.net.filter((r) => !filter || r.url.includes(filter)).map((r) => `${r.error || r.status} ${r.method} ${r.type} ${r.ms}ms ${r.url}`);
+    st.net.length = 0;
+    return lines.join("\n");
+  },
+  /** Names only: a cookie's value is as good as a password. */
+  async cookies(wc, _st, [what]) {
+    if (what === "clear") {
+      await wc.session.clearStorageData({ storages: ["cookies"], origin: new URL(wc.getURL()).origin });
+      return "";
+    }
+    if (what) throw new Error("usage: cookies [clear]");
+    return (await wc.session.cookies.get({ url: wc.getURL() })).map((c) => `${c.name}  ${c.domain}${c.httpOnly ? "  httpOnly" : ""}`).join("\n");
+  },
+  /** How to answer the page's next alert, confirm or prompt; and what the last one said. */
+  dialog(_wc, st, [how, ...words]) {
+    if (how && !/^(accept|dismiss)$/.test(how)) throw new Error("usage: dialog [accept [TEXT] | dismiss]");
+    if (how) st.answer = { accept: how === "accept", promptText: words.join(" ") };
+    return st.dialog || "";
+  },
   url: (wc) => wc.getURL(),
   async goto(wc, _st, [url], end) {
     await wc.loadURL(url).catch((e) => {
@@ -259,6 +341,32 @@ const OPS = {
   },
 };
 
+const ACTS = new Set(["click", "dblclick", "hover", "press", "fill", "eval"]);
+
+/** While an agent acts, the page's alert, confirm and prompt are answered as it said (no,
+ * if it didn't), not shown to the user. Resolves to a function that ends that. */
+async function holdDialogs(wc, st) {
+  const how = st.answer;
+  const { result } = await cdp(wc, "Runtime.evaluate", {
+    expression: `((how) => {
+      const own = { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
+      const said = [];
+      window.alert = (t) => void said.push("alert: " + t);
+      window.confirm = (t) => (said.push("confirm: " + t), how.accept);
+      window.prompt = (t, d) => (said.push("prompt: " + t), how.accept ? how.promptText || String(d ?? "") : null);
+      return { end: () => (Object.assign(window, own), said) };
+    })(${JSON.stringify(how)})`,
+  });
+  return async () => {
+    // after a navigation it is gone, with its page
+    const r = await cdp(wc, "Runtime.callFunctionOn", { objectId: result.objectId, functionDeclaration: "function () { return this.end() }", returnByValue: true }).catch(() => null);
+    const said = r?.result.value || [];
+    if (!said.length) return;
+    st.dialog = said.join("\n");
+    st.answer = { accept: false };
+  };
+}
+
 /** Do one thing in a page; id is its webContents. */
 async function drive(id, op, args = [], timeout = 30) {
   const wc = webContents.fromId(id);
@@ -268,7 +376,12 @@ async function drive(id, op, args = [], timeout = 30) {
   let timer;
   const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error("the page didn't answer in time")), timeout * 1000 + 1000)));
   try {
-    return await Promise.race([OPS[op](wc, st, args.map(String), Date.now() + timeout * 1000), late]);
+    const done = ACTS.has(op) ? await holdDialogs(wc, st) : null;
+    try {
+      return await Promise.race([OPS[op](wc, st, args.map(String), Date.now() + timeout * 1000), late]);
+    } finally {
+      await done?.();
+    }
   } finally {
     clearTimeout(timer);
   }

@@ -62,6 +62,7 @@ function buildMenu(run, own) {
         { type: "separator" },
         item("Find…", "find"),
         item("Find in Files…", "find-in-files"),
+        item("Select with the Keyboard", "copy-mode"),
         ...(IS_MAC ? [item("Clear Buffer", "clear")] : [{ type: "separator" }, item("Settings…", "settings")]),
       ],
     },

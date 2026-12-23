@@ -407,6 +407,10 @@ body.at-right { flex-direction: row-reverse; }
 .tok-definition, .tok-typeName, .tok-className { color: color-mix(in srgb, var(--yellow) 60%, var(--fg)); }
 .tok-heading { font-weight: 700; color: var(--blue); }
 .tok-invalid { color: var(--red); }
+.cp-at { position: absolute; z-index: 6; background: var(--yellow); opacity: 0.65; pointer-events: none; }
+.cp-bar { font-family: monospace; }
+.asleep { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: color-mix(in srgb, var(--bg) 78%, transparent); color: var(--muted); cursor: pointer; }
+.asleep b { color: var(--fg); font-size: 15px; }
 .pane-no { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center; font-size: 72px; font-weight: 800; color: var(--ring); background: color-mix(in srgb, var(--bg) 60%, transparent); pointer-events: none; }
 .pane.flash { animation: flash 0.9s ease-out; }
 @keyframes flash { 0%, 50% { box-shadow: inset 0 0 0 3px var(--ring); } 25%, 100% { box-shadow: none; } }

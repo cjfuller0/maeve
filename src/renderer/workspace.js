@@ -151,7 +151,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, resume: node?.resume, status: node?.status }, this.app);
+    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, resume: node?.resume, asleep: node?.asleep, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -200,7 +200,8 @@ export class Workspace {
       }
       if (n.pane.resume) leaf.resume = n.pane.resume;
       if (n.pane.codex) leaf.codex = n.pane.codex;
-      if (n.pane.claude) leaf.claude = n.pane.claude;
+      if (n.pane.asleep) leaf.asleep = n.pane.asleep;
+      if (n.pane.claude || n.pane.asleep) leaf.claude = n.pane.claude || n.pane.asleep;
       if (Object.keys(n.pane.status).length) leaf.status = n.pane.status;
       return leaf;
     };
@@ -302,6 +303,7 @@ export class Workspace {
     if (!was) return;
     this.app.forgetPane(p);
     p.dispose();
+    if (p.term) window.maeve.forgetScreen(p.id);
     if (was === "workspace") return this.app.removeWorkspace(this);
     this.app.refreshSoon();
     this.app.saveSoon();

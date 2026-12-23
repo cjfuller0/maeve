@@ -5,6 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
+import { SerializeAddon } from "@xterm/addon-serialize";
 import { el, newId } from "./util.js";
 import { panesIn } from "./workspace.js";
 import { acceptDrops, pasteImage } from "./drop.js";
@@ -18,7 +19,7 @@ const api = window.maeve;
 const FILE = /(?<![\w/:.@-])((?:~\/|\.{0,2}\/)?(?:[\w@.+-]+\/)*[\w@+-][\w@.+-]*\.[A-Za-z]\w{0,9})(?::(\d+))?(?![\w/])/g;
 
 export class Pane {
-  constructor(ws, { id, cwd, run, claude, status, name, resume }, app) {
+  constructor(ws, { id, cwd, run, claude, status, name, resume, asleep }, app) {
     this.ws = ws;
     this.app = app;
     this.id = /^[0-9a-f]{12}$/.test(id || "") ? id : newId();
@@ -26,6 +27,8 @@ export class Pane {
     this.curCwd = this.startCwd;
     this.run = run || null;
     this.name = name || null;
+    this.known = !!id; // it was here before
+    this.asleep = asleep || null; // the Claude session to go on with when it wakes
     this.resume = resume || null; // what `maeve resume set` said to start when it is back
     this.claude = claude || null; // Claude Code session id, for restore
     this.status = {}; // key -> {value, icon, color, priority, owner}
@@ -66,6 +69,8 @@ export class Pane {
       if ((app.settings["open-links-in"] === "maeve") !== e.shiftKey) app.openBrowser(url, this.ws);
       else api.openExternal(url);
     }));
+    this.serializer = new SerializeAddon();
+    this.term.loadAddon(this.serializer);
     this.linkFiles();
     const uni = new Unicode11Addon();
     this.term.loadAddon(uni);
@@ -151,7 +156,18 @@ export class Pane {
     this.refit();
     if (!this.spawned) {
       this.spawned = true;
-      api.spawn({ paneId: this.id, ssh: this.ws.ssh, cwd: this.startCwd, run: this.run, claude: this.claude, cols: this.term.cols, rows: this.term.rows });
+      const start = () => api.spawn({ paneId: this.id, ssh: this.ws.ssh, cwd: this.startCwd, run: this.run, claude: this.claude, cols: this.term.cols, rows: this.term.rows });
+      if (!this.known) return start();
+      // what it showed before, in case its shell is a new one; one still running plays its
+      // own back, over a cleared screen
+      api.readScreen(this.id).then((text) => {
+        if (text) {
+          this.replaying = (this.replaying || 0) + 1;
+          this.term.write(`${text}\x1b[0m\r\n\x1b[2m── before the restart ──\x1b[0m\r\n`, () => this.replaying--);
+          this.before = true;
+        }
+        start();
+      }, start);
     }
   }
 
@@ -182,6 +198,53 @@ export class Pane {
     this.term.resize(cols, rows);
     this.$away = el("div.away-note", { text: `Also open elsewhere, at ${cols}×${rows}` });
     this.el.append(this.$away);
+  }
+
+  /** Keep what it shows on disk, if that changed. Not a full-screen program's picture. */
+  saveText() {
+    if (!this.opened || this.savedAt === this.lastOutput) return;
+    this.savedAt = this.lastOutput;
+    api.saveScreen(this.id, this.serializer.serialize({ scrollback: 2000, excludeAltBuffer: true, excludeModes: true }));
+  }
+
+  // ---- asleep: Claude has ended, to free its memory; its conversation is on disk
+  canSleep() {
+    return !!this.term && !this.ws.ssh && !this.asleep && !!this.claude && !this.asking && this.vendors.includes("claude") && this.status.claude?.color === "blue";
+  }
+
+  async sleep() {
+    if (!this.canSleep()) return false;
+    this.asleep = this.claude;
+    if (!await api.endAgent(this.id, "claude")) {
+      this.asleep = null;
+      return false;
+    }
+    this.drawAsleep();
+    this.app.saveSoon();
+    return true;
+  }
+
+  drawAsleep() {
+    this.$asleep?.remove();
+    this.$asleep = el("div.asleep", { on: { click: () => this.wake() } }, el("b", { text: "Asleep" }), el("span", { text: "Click or press a key to go on" }));
+    this.el.append(this.$asleep);
+    this.wakeKey = (e) => {
+      if (/^(Shift|Control|Alt|Meta)$/.test(e.key) || !this.hasFocus() || this.app.keys.some((k) => pressed(e, k))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.wake();
+    };
+    window.addEventListener("keydown", this.wakeKey, true);
+  }
+
+  wake() {
+    const sid = this.asleep;
+    this.asleep = null;
+    this.$asleep?.remove();
+    window.removeEventListener("keydown", this.wakeKey, true);
+    if (sid && /^[\w-]+$/.test(sid)) this.input(`\x15claude --resume ${sid}\r`);
+    this.app.saveSoon();
+    this.focus();
   }
 
   /** Draw the eye to it. */
@@ -346,6 +409,8 @@ export class Pane {
 
   /** Its shell is up; resumed: it was running all along, while Maeve was closed. */
   started({ resumed }) {
+    if (!resumed) this.asleep = null; // the new shell starts it again
+    else if (this.asleep) this.drawAsleep();
     if (resumed && this.savedStatus) this.status = { ...this.savedStatus, ...this.status };
     this.savedStatus = null;
   }

@@ -26,6 +26,8 @@ const SETTINGS = [
   { section: "Terminal" },
   { key: "shell", type: "text", default: null, label: "Shell", help: "Full path, e.g. /usr/bin/fish. For new terminals; auto is your login shell" },
   { key: "keep-running", type: "bool", default: true, label: "Keep running after quitting", help: "Programs carry on when Maeve quits or updates, and are back when it opens" },
+  { key: "restore-text", type: "bool", default: true, label: "Bring back text after a restart", help: "Keep what terminals showed in a file only you can read, for when the computer restarts" },
+  { key: "sleep-agents-after", type: "number", default: null, min: 1, max: 10080, step: 5, whole: true, label: "Put idle agents to sleep", help: "After this many minutes unseen: Claude ends to free its memory, and goes on when you come back. auto: never" },
   { key: "scrollback", type: "number", default: 20000, min: 0, max: 1000000, step: 1000, whole: true, label: "Scrollback", help: "Lines kept per terminal" },
   { key: "copy-on-select", type: "bool", default: false, label: "Copy on select", help: "Selecting text copies it" },
   { key: "new-workspace-directory", type: "choice", options: ["current", "home"], default: "current", label: "New workspaces open in", help: "The current pane's directory, or your home directory" },

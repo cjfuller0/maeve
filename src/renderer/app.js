@@ -19,6 +19,7 @@ import { ask } from "./dialog.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
 import { Palette } from "./palette.js";
+import { copyMode } from "./copymode.js";
 import { AlertsPanel } from "./alerts.js";
 import { SettingsPanel } from "./settings-panel.js";
 import { same } from "../shared/settings.js";
@@ -80,7 +81,8 @@ class App {
       this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0], root: true });
     }
     api.restored();
-    setInterval(() => this.save(), 30_000);
+    setInterval(() => { this.save(); this.saveTexts(); this.tuckIn(); }, 30_000);
+    api.onlyScreens([...this.panesById.keys()]);
     setInterval(() => this.refresh(), 1000);
   }
 
@@ -208,6 +210,7 @@ class App {
     });
     api.onSaveRequest(() => {
       const data = this.serialize();
+      this.saveTexts();
       this.quitting = true;
       api.finalSession(data);
     });
@@ -248,6 +251,20 @@ class App {
 
   save() {
     if (!this.quitting) api.saveSession(this.serialize());
+  }
+
+  saveTexts() {
+    if (this.settings["restore-text"]) for (const p of this.panesById.values()) p.saveText?.();
+  }
+
+  /** Put agents to sleep that nobody has looked at for as long as the setting says. */
+  tuckIn() {
+    const after = this.settings["sleep-agents-after"] * 60_000;
+    if (!after) return;
+    for (const p of this.panesById.values()) {
+      if (p.ws === this.cur || p.unreadAt) p.seenAt = Date.now();
+      if (Date.now() - Math.max(p.seenAt || 0, p.lastOutput) > after) p.sleep?.();
+    }
   }
 
   saveSoon() {
@@ -652,7 +669,7 @@ class App {
   }
 
   // ------------------------------------------------------------ notifications
-  /** For `maeve events`. */
+  /** For `maeve events`, and automations. */
   tell(event, p, more = {}) {
     api.event({ event, workspace: p?.ws?.displayName(), pane: p?.id, ...more });
   }
@@ -883,6 +900,9 @@ class App {
       "resize-down": () => p && ws.resize(p, 0, 1),
       "even-panes": () => ws?.arrange("tiled"),
       "pane-numbers": () => this.paneNumbers(),
+      "copy-mode": () => p && copyMode(p, this),
+      "sleep-agent": async () => p?.sleep && !await p.sleep() && this.notify(p, "", "Only an idle Claude Code on this computer can sleep"),
+      "browser-bookmark": () => p?.kind === "browser" && p.bookmark(),
       "flash-pane": () => p?.flash?.(),
       "broadcast": () => {
         if (!ws) return;

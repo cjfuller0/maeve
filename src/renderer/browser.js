@@ -18,6 +18,38 @@ export function toUrl(text) {
   return `https://duckduckgo.com/?q=${encodeURIComponent(t)}`;
 }
 
+// ---- pages visited, and bookmarks, offered while typing an address
+const PLACES = "browser-places";
+function places() {
+  try {
+    return JSON.parse(localStorage.getItem(PLACES)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function keep(all) {
+  const old = Object.entries(all).filter(([, p]) => !p.star).sort((a, b) => b[1].t - a[1].t).slice(400);
+  for (const [u] of old) delete all[u];
+  localStorage.setItem(PLACES, JSON.stringify(all));
+}
+
+function visited(url, title) {
+  if (!/^https?:/.test(url)) return;
+  const all = places();
+  // without what follows ? and #: that is often a token
+  const bare = all[url] ? url : url.replace(/[?#].*$/, "");
+  all[bare] = { ...all[bare], title: title || all[bare]?.title || "", t: Date.now() };
+  keep(all);
+}
+
+function offer() {
+  let list = document.getElementById("br-places");
+  if (!list) document.body.append(list = el("datalist", { id: "br-places" }));
+  const all = Object.entries(places()).sort((a, b) => !!b[1].star - !!a[1].star || b[1].t - a[1].t).slice(0, 200);
+  list.replaceChildren(...all.map(([u, p]) => el("option", { value: u, label: `${p.star ? "★ " : ""}${p.title}` })));
+}
+
 export class BrowserPane {
   constructor(ws, { id, url }, app) {
     Object.assign(this, {
@@ -29,9 +61,9 @@ export class BrowserPane {
     this.$fwd = btn("›", "Forward", () => this.view.goForward());
     this.$reload = btn("⟳", "Reload", () => (this.loading ? this.view.stop() : this.view.reload()));
     this.$url = el("input.br-url", {
-      type: "text", spellcheck: "false", placeholder: "Address, port or search", "aria-label": "Address",
+      type: "text", list: "br-places", spellcheck: "false", placeholder: "Address, port or search", "aria-label": "Address",
       on: {
-        focus: () => { this.app.onPaneFocus(this); this.$url.select(); },
+        focus: () => { this.app.onPaneFocus(this); this.$url.select(); offer(); },
         blur: () => (this.$url.value = this.shownUrl()),
         keydown: (e) => {
           if (e.key === "Enter") this.go(this.$url.value);
@@ -42,6 +74,7 @@ export class BrowserPane {
     this.$slot = el("div.br-slot");
     this.el = el("div.pane.browser",
       el("div.br-bar", this.$back, this.$fwd, this.$reload, this.$url,
+        (this.$star = btn("☆", "Bookmark", () => this.bookmark())),
         btn("↗", "Open in your own browser", () => api.openExternal(this.url)),
         btn("⚙", "Developer tools", () => this.view.openDevTools()),
         btn("✕", "Close", () => this.hangup())),
@@ -67,6 +100,8 @@ export class BrowserPane {
     const moved = (e) => {
       if (e.isMainFrame === false) return;
       this.url = e.url;
+      visited(e.url, this.title);
+      this.drawStar();
       this.lastOutput = Date.now();
       if (document.activeElement !== this.$url) this.$url.value = this.shownUrl();
       this.$back.disabled = !v.canGoBack();
@@ -76,7 +111,7 @@ export class BrowserPane {
     };
     at("did-navigate", moved);
     at("did-navigate-in-page", moved);
-    at("page-title-updated", (e) => { this.title = e.title; this.lastOutput = Date.now(); this.app.refreshSoon(); });
+    at("page-title-updated", (e) => { this.title = e.title; visited(this.url, e.title); this.lastOutput = Date.now(); this.app.refreshSoon(); });
     at("did-start-loading", () => this.busy(true));
     at("did-stop-loading", () => this.busy(false));
     at("did-fail-load", (e) => {
@@ -137,6 +172,20 @@ export class BrowserPane {
     this.view.setAttribute("partition", partition);
     this.view.setAttribute("src", this.url);
     this.body.append(this.view);
+  }
+
+  bookmark() {
+    const all = places();
+    const p = all[this.url] || { title: this.title, t: Date.now() };
+    all[this.url] = { ...p, star: !p.star };
+    keep(all);
+    this.drawStar();
+  }
+
+  drawStar() {
+    const on = !!places()[this.url]?.star;
+    this.$star.textContent = on ? "★" : "☆";
+    this.$star.title = on ? "Remove the bookmark" : "Bookmark";
   }
 
   /** The pane went to another tab or workspace; a page can't, without loading again. */

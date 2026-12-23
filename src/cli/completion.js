@@ -6,7 +6,7 @@ const { BY_KEY } = require("../shared/settings");
 const SUB = {
   config: ["list", "get", "set", "reset", "edit", "path", "keys", "import-ghostty"], theme: ["list", "set"], split: ["right", "down"],
   layout: ["save", "open", "list", "tiled", "even-horizontal", "even-vertical", "main-horizontal", "main-vertical"], resize: ["left", "right", "up", "down"],
-  browser: ["open", "goto", "back", "forward", "reload", "snapshot", "text", "click", "fill", "press", "eval", "wait", "console", "screenshot"],
+  browser: ["open", "goto", "back", "forward", "reload", "snapshot", "text", "click", "fill", "press", "eval", "wait", "console", "screenshot", "dblclick", "hover", "scroll", "get", "is", "network", "cookies", "dialog"],
   completion: ["bash", "zsh", "fish"], resume: ["set", "clear"],
 };
 const COMMANDS = [

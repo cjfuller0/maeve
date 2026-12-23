@@ -45,6 +45,9 @@ const USAGE = `usage:
                                         a page beside this terminal (URL can be a port); then, in it:
   maeve browser snapshot                the page as text, with refs (e1, e2...) for click and fill
   maeve browser click REF | fill REF TEXT | press KEY...    (REF: or a CSS selector)
+  maeve browser dblclick REF | hover REF | scroll up|down|top|bottom|REF
+  maeve browser get text|html|value|attr|box|count REF [NAME] | is visible|enabled|checked REF
+  maeve browser network [TEXT] | cookies [clear] | dialog [accept [TEXT] | dismiss]
   maeve browser goto URL | back | forward | reload | url | text | wait [TEXT]
   maeve browser eval JS | console | screenshot [FILE] [--full] | cdp METHOD [JSON]
                                         (maeve browser PANE ... for another pane's page)

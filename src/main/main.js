@@ -27,6 +27,7 @@ const handoff = require("./handoff");
 const files = require("./files");
 const layouts = require("./layouts");
 const { Automations } = require("./automations");
+const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
@@ -675,6 +676,20 @@ function wireIpc() {
     openCwd: openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (_e, opts) => spawnPane(opts));
+  const screens = new Screens(path.join(app.getPath("userData"), "screens"));
+  ipcMain.on("screen:save", (_e, id, text) => settings.values["restore-text"] && screens.save(id, text));
+  ipcMain.handle("screen:read", (_e, id) => (settings.values["restore-text"] ? screens.read(id) : ""));
+  ipcMain.on("screen:forget", (_e, id) => screens.forget(id));
+  ipcMain.on("screen:only", (_e, ids) => screens.keepOnly(new Set(settings.values["restore-text"] ? ids : [])));
+  // end the agent in a terminal, not its shell
+  ipcMain.handle("agent:end", async (_e, id, vendor) => {
+    const pid = new Map(ptys.pids()).get(id);
+    if (!pid) return false;
+    const table = await procinfo.psTable();
+    const hit = procinfo.descendants(pid, table).find((d) => procinfo.vendorOf(table.procs.get(d)?.args || "") === vendor);
+    if (hit) process.kill(hit, "SIGTERM");
+    return !!hit;
+  });
   ipcMain.on("event", (_e, ev) => tellListeners(ev));
   ipcMain.on("pane:alt", (_e, on) => (fullScreenProgram = !!on));
   ipcMain.on("pty:write", (_e, id, data) => (remotes.has(id) ? remotes : ptys).write(id, data));
