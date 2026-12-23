@@ -27,7 +27,7 @@ function server(script = 'for a; do last=$a; done; exec sh -c "$last"') {
   r.on("exit", (id) => r.ended.push(id));
   r.tidy = () => {
     r.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // the keeper may still write there
   };
   return r;
 }
