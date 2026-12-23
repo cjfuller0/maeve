@@ -106,7 +106,7 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Browser / review changes | ⌘⇧L / ⌘⇧J | Ctrl+Shift+L / J |
 | Files / find in files | ⌘⇧E / ⌘⇧F | Ctrl+Shift+Alt+E / F |
 | Split right / down | ⌘D / ⌘⇧D | Ctrl+Shift+D / Ctrl+Shift+E |
-| Close pane / workspace | ⌘W / ⌘⇧W | Ctrl+Shift+W / Ctrl+Shift+Alt+W |
+| Close pane / workspace | ⌘W / ⌘⇧W, or ✕ or middle-click in the sidebar | Ctrl+Shift+W / Ctrl+Shift+Alt+W, or the same |
 | Reopen what was closed | ⌘⇧⌥T | Ctrl+Shift+Alt+T |
 | Zoom pane; go to one by number | ⌘⇧Enter; ⌘⇧; | Ctrl+Shift+Enter; Ctrl+Shift+; |
 | Resize pane | ⌘⇧⌥ arrows | Ctrl+Shift+arrows |

@@ -17,6 +17,7 @@ import { ThemePicker } from "./theme-picker.js";
 import { ignoreOtherDrops } from "./drop.js";
 import { answer } from "./control.js";
 import { ask } from "./dialog.js";
+import { paneState } from "./control.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
 import { Palette } from "./palette.js";
@@ -1262,6 +1263,14 @@ class App {
     this.saveSoon();
   }
 
+  /** A click is easily a slip: ask first if an agent is in the middle of something. */
+  async closeByMouse(ws) {
+    this.hidePreview();
+    const busy = ws.panes.find((p) => p.vendors.length && paneState(p) !== "idle");
+    if (busy && !await ask({ title: `Close ${ws.displayName()}?`, text: `${this.agentName(busy)} is in the middle of something there, and would be stopped.`, ok: "Close" })) return;
+    if (this.allWs().includes(ws)) ws.close();
+  }
+
   /** What changed in the repository, beside its terminals. */
   reviewChanges(ws = this.cur) {
     if (!ws) return;
@@ -1827,9 +1836,15 @@ class App {
         },
         mouseenter: () => this.schedulePreview(ws, row),
         mouseleave: () => this.hidePreview(),
+        mousedown: (e) => { if (e.button === 1) e.preventDefault(); }, // no autoscroll
+        auxclick: (e) => { if (e.button === 1 && !editing) this.closeByMouse(ws); },
       },
     },
     el("div.ws-top",
+      editing ? null : el("button.ws-close", {
+        text: "✕", title: "Close workspace (or middle-click it)", "aria-label": `Close ${ws.displayName()}`, tabindex: "-1",
+        on: { click: (e) => { e.stopPropagation(); this.closeByMouse(ws); }, dblclick: (e) => e.stopPropagation() },
+      }),
       ws.children.length ? el("span.twisty", {
         title: ws.collapsed ? "Expand" : "Collapse",
         text: ws.collapsed ? "▸" : "▾",

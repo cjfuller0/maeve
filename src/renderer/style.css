@@ -145,6 +145,9 @@ body.side-flat .ws-row.selected:not([style*="border-top-color"]) { border-top-co
   background: var(--tint);
 }
 .ws-top { display: flex; align-items: center; gap: 6px; }
+.ws-close { position: absolute; top: 4px; right: 4px; z-index: 2; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--card); color: var(--muted); font-size: 11px; cursor: pointer; visibility: hidden; }
+.ws-row:hover .ws-close { visibility: visible; }
+.ws-close:hover { background: var(--red); color: var(--bg); }
 .ws-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-dot { color: var(--ring); font-size: 9px; }
 .ws-meta, .ws-proc, .ws-log, .ws-note, .plabel {
