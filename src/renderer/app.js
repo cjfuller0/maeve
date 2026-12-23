@@ -1133,7 +1133,8 @@ class App {
       "prev-tab": () => ws?.stepTab(-1),
       "split-right": () => ws?.split("h"),
       "split-down": () => ws?.split("v"),
-      "close-pane": () => p?.hangup(),
+      // the last one takes its workspace with it
+      "close-pane": () => (ws?.panes.length === 1 ? this.closeWs(ws) : p?.hangup()),
       "close-workspace": () => ws && this.closeWs(ws),
       "reopen-closed": () => this.reopen(),
       "zoom-pane": () => p && ws.zoom(p),
@@ -1419,7 +1420,8 @@ class App {
     const busy = ws.panes.find((p) => p.vendors.length && paneState(p) !== "idle");
     this.closing = ws;
     const go = how === "never" || (!busy && how !== "always")
-      || await ask({ title: `Close ${ws.displayName()}?`, text: busy ? `${this.agentName(busy)} is in the middle of something there, and would be stopped.` : "What runs in it ends.", ok: "Close" });
+      || await ask({ title: `Close ${ws.displayName()}?`, text: busy ? `${this.agentName(busy)} is in the middle of something there, and would be stopped.` : "Anything running in it will be stopped.", ok: "Close",
+        check: { text: "Don't show this again", on: () => this.changeSettings({ "confirm-close": "never" }) } });
     this.closing = null;
     if (!go) return;
     if (this.allWs().includes(ws)) ws.close();

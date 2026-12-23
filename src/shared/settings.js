@@ -34,7 +34,7 @@ const SETTINGS = [
   { key: "keep-running", type: "bool", default: true, label: "Keep running after quitting", help: "Programs carry on when Maeve quits or updates, and are back when it opens" },
   { key: "restore-session", type: "bool", default: true, label: "Bring back workspaces", help: "Off: Maeve opens with an empty one, besides what is still running" },
   { key: "resume-agents", type: "bool", default: true, label: "Resume agents", help: "Go on with their conversations after a restart. Off: a plain shell in the same folder" },
-  { key: "confirm-close", type: "choice", options: ["working", "always", "never"], default: "working", label: "Ask before closing a workspace", help: "working: while an agent there is in the middle of something" },
+  { key: "confirm-close", type: "choice", options: ["always", "working", "never"], default: "always", label: "Warn before closing a workspace", help: "working: only while an agent there is in the middle of something" },
   { key: "restore-text", type: "bool", default: true, label: "Bring back text after a restart", help: "Keep what terminals showed in a file only you can read, for when the computer restarts" },
   { key: "sleep-agents-after", type: "number", default: null, min: 1, max: 10080, step: 5, whole: true, label: "Put idle agents to sleep", help: "After this many minutes unseen: Claude ends to free its memory, and goes on when you come back. auto: never" },
   { key: "scrollback", type: "number", default: 20000, min: 0, max: 1000000, step: 1000, whole: true, label: "Scrollback", help: "Lines kept per terminal" },

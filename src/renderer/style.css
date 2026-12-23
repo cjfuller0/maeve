@@ -410,6 +410,8 @@ body.at-right { flex-direction: row-reverse; }
 .dlg-text { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .dlg-input { padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--deep); color: var(--fg); font: inherit; outline: none; }
 .dlg-input:focus { border-color: var(--ring); }
+.dlg-check { display: flex; align-items: center; gap: 7px; align-self: flex-start; color: var(--muted); cursor: pointer; }
+.dlg-check input { margin: 0; accent-color: var(--ring); }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .dlg-ok { border-color: var(--ring); }
 .files .fl-body { flex: 1; min-height: 0; display: flex; }

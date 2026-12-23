@@ -139,6 +139,9 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Menu in a terminal | right-click | right-click (with Shift where a program uses the mouse) |
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
 
+Closing a workspace asks first. *Don't show this again* turns that off, and so does
+`confirm-close = never`; `working` asks only while an agent there is busy.
+
 Change any of them with the `shortcuts` setting, e.g. `shortcuts = split-right: Ctrl+Alt+S, find: none`;
 `maeve config keys` lists the names. `workspace-keys` and `tab-keys` choose what goes with 1–9. `global-shortcut` shows or hides Maeve from any app; on
 Wayland, bind `maeve toggle` in your desktop's settings instead.
