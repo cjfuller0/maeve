@@ -10,7 +10,6 @@ import { ask } from "./dialog.js";
 import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
 import { folderColour, readColour } from "../shared/colours.js";
 
-const AGENTS = { claude: "claude", codex: "codex", cursor: "cursor-agent", gemini: "gemini", copilot: "copilot" };
 
 export class Workspace {
   constructor(app, { layout, cwd, name, run, url, ssh, theme } = {}) {
@@ -33,7 +32,6 @@ export class Workspace {
     this.note = "";
     this.ports = [];
     this.progress = null; // {value, label} from `maeve set-progress`
-    this.logs = []; // [{level, source, message, t}]
     this.branch = null;
     this.pr = null;
     this.ci = null; // {state, workflow, detail, url, title}: GitHub Actions for the branch
@@ -229,17 +227,12 @@ export class Workspace {
     });
   }
 
-  /** with commands: what each terminal runs too, for a saved layout. */
-  serialize(commands = false) {
+  serialize() {
     const ser = (n) => {
       if (n.split) return { split: n.split, ratio: Math.round(n.ratio * 1000) / 1000, a: ser(n.a), b: ser(n.b) };
       if (n.pane.serialize) return n.pane.serialize();
       const leaf = { cwd: n.pane.cwd(), id: n.pane.id };
       if (n.pane.name) leaf.name = n.pane.name;
-      if (commands) {
-        const run = AGENTS[n.pane.vendors[0]] || (n.pane.fg && !n.pane.fg.endsWith("…") ? n.pane.fg : null);
-        if (run) leaf.run = run;
-      }
       if (n.pane.resume) leaf.resume = n.pane.resume;
       if (n.pane.codex) leaf.codex = n.pane.codex;
       if (n.pane.asleep) leaf.asleep = n.pane.asleep;
@@ -458,8 +451,9 @@ export class Workspace {
     }
   }
 
-  /** Lay the shown tab's panes out anew. main-*: the first pane large, with `ratio`. */
-  arrange(how, ratio = 0.5) {
+  /** Lay the shown tab's panes out anew. main-*: the first pane large. */
+  arrange(how) {
+    const ratio = 0.5;
     const all = panesIn(this.root);
     if (all.length < 2) return;
     const chain = (list, split) => {

@@ -107,26 +107,6 @@ test("an ssh workspace: asks, runs, survives drops and quits, localhost and file
     const tree = await win.evaluate(([d]) => window.__maeve.openWorktree("side", d, { parent: window.__maeve.cur, select: false }).then((r) => [r.path, r.ws.ssh]), [path.join(s.there, "repo")]);
     assert.deepEqual(tree, [path.join(s.there, "repo.worktrees", "side"), "box"]);
 
-    // work goes there and back, uncommitted files too
-    const src = path.join(dirs.home, "code", "proj");
-    fs.mkdirSync(path.dirname(src));
-    execFileSync("sh", ["-c", `git init -q "$0" && cd "$0" && git checkout -q -b topic && echo 1 > a && echo secret > .env && echo .env > .gitignore && git add a .gitignore && git -c user.name=a -c user.email=a@b commit -qm x && echo 2 > a && echo new > b`, src]);
-    const sent = await win.evaluate((d) => window.maeve.sendWork(d, "box"), src);
-    assert.ok(sent.ok, sent.error);
-    assert.deepEqual(sent.ok, { path: path.join(s.there, "code", "proj"), branch: "topic" });
-    assert.deepEqual(["a", "b"].map((f) => fs.readFileSync(path.join(sent.ok.path, f), "utf8")), ["2\n", "new\n"]);
-    assert.ok(!fs.existsSync(path.join(sent.ok.path, ".env")));
-    assert.match(execFileSync("git", ["-C", sent.ok.path, "status", "--porcelain"], { encoding: "utf8" }), /^ M a\n\?\? b\n$/);
-    assert.match((await win.evaluate((d) => window.maeve.sendWork(d, "box"), src)).error, /changes that aren't committed/);
-    execFileSync("git", ["-C", sent.ok.path, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qam", "there"]);
-    const get = () => win.evaluate((d) => window.maeve.fetchWork(d, "box"), sent.ok.path);
-    assert.match((await get()).error, /changes that aren't committed/);
-    execFileSync("git", ["-C", src, "stash", "-qu"]);
-    assert.deepEqual((await get()).ok, { path: src, branch: "topic" });
-    assert.equal(execFileSync("git", ["-C", src, "log", "-1", "--format=%s"], { encoding: "utf8" }), "there\n");
-    assert.equal(fs.readFileSync(path.join(src, "b"), "utf8"), "new\n");
-    assert.equal(fs.readFileSync(path.join(src, ".env"), "utf8"), "secret\n");
-
     // a file goes there first
     const big = path.join(dirs.base, "a picture.png");
     fs.writeFileSync(big, Buffer.alloc(700_001, "maeve"));

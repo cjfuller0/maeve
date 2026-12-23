@@ -3,7 +3,7 @@
 # the sidebar, to the Maeve this terminal is shown in. Written there by keeper.py.
 import json, os, socket, sys
 
-SAYS = ("notify", "set-status", "clear-status", "set-progress", "clear-progress", "log")
+SAYS = ("notify", "set-status", "clear-status", "set-progress", "clear-progress")
 
 
 def main():

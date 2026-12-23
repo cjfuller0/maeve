@@ -57,7 +57,7 @@ esac
 
 test("sessions: saved whole, corrupt or empty ones ignored, panes told how to restore", () => {
   const f = path.join(temp(), "new", "session.json");
-  const load = () => session.load(f, { importLegacy: false });
+  const load = () => session.load(f);
   assert.equal(load(), null);
   const pane = (id, claude = null) => ({ id, cwd: "/", claude });
   const data = { groups: [{ workspaces: [{ layout: { split: "h", a: pane("aaaaaaaaaaaa", "6db70d41-1e98-497a"), b: pane("bbbbbbbbbbbb") } }] }] };

@@ -98,7 +98,7 @@ export class SettingsPanel {
         el("button.set-btn", { text: "Show in folder", on: { click: () => api.revealSettings() } }),
         copy),
       el("div.set-help", { text: "This window edits that file, and saving the file updates Maeve straight away. From a terminal: maeve config" }),
-      el("div.set-help", { text: `Saved layouts and logs are separate, in ${st.dataPath}` }));
+      el("div.set-help", { text: `Saved workspaces are separate, in ${st.dataPath}` }));
   }
 
   row(s, value) {

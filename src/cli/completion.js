@@ -5,13 +5,13 @@ const { BY_KEY } = require("../shared/settings");
 
 const SUB = {
   config: ["list", "get", "set", "reset", "edit", "path", "keys", "import-ghostty"], theme: ["list", "set"], split: ["right", "down"],
-  layout: ["save", "open", "list", "tiled", "even-horizontal", "even-vertical", "main-horizontal", "main-vertical"], resize: ["left", "right", "up", "down"],
-  browser: ["open", "goto", "back", "forward", "reload", "snapshot", "text", "click", "fill", "press", "eval", "wait", "console", "screenshot", "dblclick", "hover", "scroll", "get", "is", "network", "cookies", "dialog"],
-  completion: ["bash", "zsh", "fish"], resume: ["set", "clear"],
+  layout: ["tiled", "even-horizontal", "even-vertical", "main-horizontal", "main-vertical"], resize: ["left", "right", "up", "down"],
+  browser: ["open", "goto", "back", "forward", "reload", "snapshot", "text", "click", "fill", "press", "eval", "wait", "console", "screenshot", "hover", "scroll", "get", "size"],
+  completion: ["bash", "zsh", "fish"], help: ["browser"], resume: ["set", "clear"],
 };
 const COMMANDS = [
-  "attach", "browser", "clear-progress", "clear-status", "close", "completion", "config", "events", "focus", "help", "layout", "list", "log", "move", "new", "notify", "open",
-  "read", "rename", "resize", "resume", "send", "set-progress", "set-status", "split", "swap", "tab", "teams", "theme", "toggle", "wait", "workspace", "worktree", "zoom",
+  "attach", "browser", "clear-progress", "clear-status", "close", "completion", "config", "events", "focus", "help", "layout", "list", "move", "new", "notify", "open",
+  "read", "resize", "resume", "send", "set-progress", "set-status", "split", "swap", "tab", "theme", "toggle", "wait", "workspace", "worktree", "zoom",
 ];
 
 const bash = () => `_maeve() {

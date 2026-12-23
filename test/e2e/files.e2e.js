@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { launch, tempDirs, waitForText } = require("./harness");
 
-test("files and editor, saved layouts, reopening, broadcast, pane numbers, events", { timeout: 150_000 }, async () => {
+test("files and editor, reopening, broadcast, pane numbers, events", { timeout: 150_000 }, async () => {
   const dirs = tempDirs();
   fs.mkdirSync(path.join(dirs.work, "src"));
   fs.writeFileSync(path.join(dirs.work, "src", "app.js"), "const a = 1;\nconst needle = 2;\n");
@@ -72,19 +72,6 @@ test("files and editor, saved layouts, reopening, broadcast, pane numbers, event
   await win.waitForSelector(".pane-no");
   await win.keyboard.press("2");
   await win.waitForFunction((id) => !document.querySelector(".pane-no") && window.__maeve.cur.focused.id !== id, me);
-
-  // a layout, for another folder
-  await win.evaluate((id) => window.maeve.write(id, "sleep 77\r"), me);
-  await win.waitForFunction((id) => window.__maeve.panesById.get(id).fg === "sleep 77", me);
-  await win.evaluate((id) => window.__maeve.panesById.get(id).focus(), me);
-  const file = await maeve("layout", "save", "mine");
-  assert.match(fs.readFileSync(file, "utf8"), /"run": "sleep 77"/);
-  assert.match(await maeve("layout", "list"), /^mine +yours$/);
-  const other = path.join(dirs.base, "other");
-  fs.mkdirSync(other);
-  await maeve("layout", "open", "mine", "--cwd", other);
-  await win.waitForFunction((d) => { const w = window.__maeve.cur; return w.name === "mine" && w.panes.length === 3 && w.panes.some((p) => p.fg === "sleep 77" && p.cwd() === d); }, other, { timeout: 15_000 });
-  assert.match((await maeve("layout", "open", "nope")).err, /no layout is called/);
 
   // closed, and back
   await win.evaluate(() => { const w = window.__maeve.cur; window.gone = w.panes.length; w.panes.find((p) => p.kind === "files").hangup(); });

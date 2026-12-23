@@ -26,10 +26,7 @@ const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
 const browser = require("./browser");
 const review = require("./review");
-const handoff = require("./handoff");
 const files = require("./files");
-const layouts = require("./layouts");
-const { Automations } = require("./automations");
 const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
@@ -102,7 +99,6 @@ let savedOnQuit = false;
 const ptys = new Ptys({ dir: path.join(RUNTIME_DIR, "terminals") });
 // and those of ssh workspaces, in one on their server
 const remotes = new Remotes(() => ({
-  dir: RUNTIME_DIR,
   ssh: process.env.MAEVE_SSH || "ssh",
   env: { SSH_ASKPASS: ASKPASS, SSH_ASKPASS_REQUIRE: "force", DISPLAY: process.env.DISPLAY || ":0", MAEVE_SOCKET: SOCK },
 }));
@@ -138,26 +134,7 @@ function installRuntime() {
   fs.writeFileSync(ASKPASS, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(cliPath)} askpass "$1"\n`, { mode: 0o700 });
 }
 
-// Claude sessions started under the old GTK Maeve keep its hooks when they are reattached,
-// and those report to its socket: listen there too, when that Maeve isn't running.
-const LEGACY_SOCK = process.platform === "linux" && process.env.XDG_RUNTIME_DIR && !process.env.MAEVE_RUNTIME_DIR
-  ? path.join(process.env.XDG_RUNTIME_DIR, "maeve.sock") : null;
-let legacyServing = false;
-
-function serve() {
-  listenOn(SOCK);
-  if (LEGACY_SOCK) {
-    // only if nothing answers there: the GTK Maeve may still be running
-    const probe = net.createConnection(LEGACY_SOCK);
-    probe.on("connect", () => probe.destroy());
-    probe.on("error", () => {
-      legacyServing = true;
-      listenOn(LEGACY_SOCK);
-    });
-  }
-}
-
-function listenOn(sock) {
+function serve(sock) {
   try {
     fs.unlinkSync(sock);
   } catch {
@@ -209,9 +186,7 @@ function raise(w = front()) {
 
 /** `maeve events`: connections that hear what happens, as JSON lines. */
 const listeners = new Set();
-const automations = new Automations(path.join(path.dirname(SETTINGS_FILE), "automations"), { MAEVE_SOCKET: SOCK });
 function tellListeners(ev) {
-  automations.happened(ev);
   if (!listeners.size) return;
   const line = `${JSON.stringify({ time: new Date().toISOString(), ...ev })}\n`;
   for (const c of listeners) c.write(line);
@@ -514,7 +489,7 @@ function describe(pid, table) {
 /** What a program on a server says about its own terminal: Claude's hooks, and the few
  * commands that only show something. A server gets no other say here: not another
  * terminal, not a file, and nothing that runs. */
-const MAY_SAY = new Set(["notify", "set-status", "clear-status", "set-progress", "clear-progress", "log"]);
+const MAY_SAY = new Set(["notify", "set-status", "clear-status", "set-progress", "clear-progress"]);
 function onRemoteSaid({ id, event, argv }) {
   if (event && typeof event === "object") {
     for (const m of claudeMessages(event, id)) onMessage(m.cmd === "claude-session" ? { ...m, transcript: !!event.maeve_transcript, remote: true } : m);
@@ -779,7 +754,7 @@ function wireIpc() {
       return data?.groups ? session.withRestoreCommands(data, { agents: settings.values["resume-agents"] }) : null;
     }
     started = true;
-    const data = settings.values["restore-session"] ? session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY }) : null;
+    const data = settings.values["restore-session"] ? session.load(SESSION_FILE()) : null;
     // terminals still running that no saved workspace claims (a crash before the save)
     const lost = session.unclaimed(data, ptys.adopted());
     return data || lost.length ? session.withRestoreCommands(session.withRecovered(data, lost), { agents: settings.values["resume-agents"] }) : null;
@@ -990,19 +965,13 @@ function wireIpc() {
   }));
   ipcMain.handle("git:remove-worktree", outcome((dir, host) => review.removeWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("git:is-worktree", outcome((dir, host) => review.isWorktree(String(dir), host ? remotes.host(host) : null)));
-  ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
-  ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
   const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, media: files.media, write: files.write, find: files.find, locate: files.locate };
   ipcMain.handle("files", outcome((op, ...args) => {
     if (!Object.hasOwn(FILE_OPS, op)) throw new Error("no such thing");
     const host = args.pop();
     return FILE_OPS[op](...args, host ? remotes.host(host) : null);
   }));
-  const LAYOUTS = path.join(path.dirname(SETTINGS_FILE), "layouts");
   ipcMain.handle("agent:resume", (_e, leaf) => (leaf.claude ? claude.restoreCommand(null, leaf.claude) : session.codexCommand(leaf.codex)));
-  ipcMain.handle("layouts:list", (_e, dir) => layouts.list(LAYOUTS, dir));
-  ipcMain.handle("layouts:save", outcome((name, layout, base) => layouts.save(LAYOUTS, name, layout, base)));
-  ipcMain.handle("layouts:load", outcome((name, base) => layouts.load(LAYOUTS, name, base)));
   ipcMain.handle("tmux:sessions", async (_e, host) => {
     const argv = ["list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_attached}"];
     const out = host ? await remotes.host(host).exec(["tmux", ...argv]).then((r) => (r.code ? "" : r.out), () => "")
@@ -1026,9 +995,9 @@ if (RELAUNCHING) {
   app.whenReady().then(async () => {
     installRuntime();
     wirePtys();
-    serve();
+    serve(SOCK);
     wireIpc();
-    const saved = session.load(SESSION_FILE(), { importLegacy: !process.env.MAEVE_NO_LEGACY });
+    const saved = session.load(SESSION_FILE());
     startSettings(saved);
     seeThrough = settings.values["background-opacity"] < 100;
     applyKeys();
@@ -1049,12 +1018,10 @@ if (RELAUNCHING) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     remotes.close();
-    for (const sock of [SOCK, legacyServing ? LEGACY_SOCK : null]) {
-      try {
-        if (sock) fs.unlinkSync(sock);
-      } catch {
-        /* gone */
-      }
+    try {
+      fs.unlinkSync(SOCK);
+    } catch {
+      /* gone */
     }
   });
 }

@@ -150,7 +150,7 @@ body.side-flat .ws-row.selected:not([style*="border-top-color"]) { border-top-co
 .ws-close:hover { background: var(--red); color: var(--bg); }
 .ws-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-dot { color: var(--ring); font-size: 9px; }
-.ws-meta, .ws-proc, .ws-log, .ws-note, .plabel {
+.ws-meta, .ws-proc, .ws-note, .plabel {
   font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;
 }
 .ws-meta { color: var(--muted); }
@@ -165,11 +165,6 @@ body.side-flat .ws-row.selected:not([style*="border-top-color"]) { border-top-co
 .ci-failed { color: var(--red); }
 .tests-failed { color: #f0a030; }
 .ci-running .spinner, .ci-waiting { color: var(--yellow); }
-.log-info { color: var(--muted); }
-.log-progress { color: var(--blue); }
-.log-success { color: var(--green); }
-.log-warning { color: var(--yellow); }
-.log-error { color: var(--red); }
 input.rename {
   flex: 1; min-width: 0; font: inherit; font-weight: 600; color: var(--fg);
   background: var(--deep); border: 1px solid var(--ring); border-radius: 4px; padding: 1px 4px; outline: none;
@@ -354,11 +349,9 @@ body.at-right { flex-direction: row-reverse; }
 .divider { flex: none; background: transparent; position: relative; }
 .split.h > .divider { width: 6px; cursor: col-resize; }
 .split.v > .divider { height: 6px; cursor: row-resize; }
-.divider::after { content: ""; position: absolute; background: var(--divider, var(--line)); }
-.split.h > .divider { min-width: var(--divider-w); }
-.split.v > .divider { min-height: var(--divider-w); }
-.split.h > .divider::after { left: calc((100% - var(--divider-w, 1px)) / 2); width: var(--divider-w, 1px); top: 0; bottom: 0; }
-.split.v > .divider::after { top: calc((100% - var(--divider-w, 1px)) / 2); height: var(--divider-w, 1px); left: 0; right: 0; }
+.divider::after { content: ""; position: absolute; background: var(--line); }
+.split.h > .divider::after { left: calc((100% - 1px) / 2); width: 1px; top: 0; bottom: 0; }
+.split.v > .divider::after { top: calc((100% - 1px) / 2); height: 1px; left: 0; right: 0; }
 .divider:hover::after { background: var(--ring); }
 .pane {
   flex: 1; min-width: 60px; min-height: 40px; position: relative; display: flex;
@@ -634,7 +627,8 @@ body.resizing .br-view { pointer-events: none; }
 
 /* ---------- theme effects: Maeve's fancier themes dress the window (themes.js fx).
    A wallpaper sits behind everything; the terminal's background is partly see-through
-   (termAlpha) so it shows. Animations only move composited layers, to stay cheap. */
+   (termAlpha) so it shows. Nothing moves, and no
+   workspace is coloured: that is for what it says about its state. */
 body[data-fx] { --main-bg: transparent; background: var(--bg); }
 body[data-fx]::before, body[data-fx]::after {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
@@ -644,7 +638,7 @@ body[data-fx] .main-top { border-bottom-color: transparent; }
 body[data-fx] .pane { background: var(--pane-bg); }
 body[data-fx] .pane:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 35%, transparent), 0 0 22px -6px var(--ring); }
 
-/* Aurora: drifting curtains of green, blue and violet */
+/* Aurora: curtains of green, blue and violet */
 body[data-fx="aurora"]::before {
   inset: -25%;
   background:
@@ -652,13 +646,6 @@ body[data-fx="aurora"]::before {
     radial-gradient(35% 42% at 74% 22%, rgba(122, 162, 247, 0.32), transparent 70%),
     radial-gradient(45% 35% at 60% 78%, rgba(196, 161, 255, 0.26), transparent 70%),
     radial-gradient(30% 25% at 30% 86%, rgba(94, 230, 230, 0.2), transparent 70%);
-  will-change: transform;
-  animation: fx-aurora 40s ease-in-out infinite alternate;
-}
-@keyframes fx-aurora {
-  0% { transform: translate(0, 0) rotate(0deg) scale(1); }
-  50% { transform: translate(4%, -3%) rotate(8deg) scale(1.08); }
-  100% { transform: translate(-3%, 4%) rotate(-6deg) scale(1.02); }
 }
 
 /* Neon Sunset: a sunset gradient, a perspective grid, glowing headings */
@@ -673,12 +660,11 @@ body[data-fx="neon"]::after {
   transform: perspective(500px) rotateX(70deg); transform-origin: bottom;
   -webkit-mask-image: linear-gradient(to top, #000 10%, transparent 70%);
 }
-body[data-fx="neon"] .grp-name, body[data-fx="neon"] .ws-row.selected .ws-title, body[data-fx="neon"] .main-top .title {
+body[data-fx="neon"] .grp-name, body[data-fx="neon"] .main-top .title {
   color: #fff; text-shadow: 0 0 6px var(--ring), 0 0 16px color-mix(in srgb, var(--ring) 60%, transparent);
 }
-body[data-fx="neon"] .ws-row.selected { background: linear-gradient(90deg, rgba(255, 79, 216, 0.22), rgba(45, 226, 230, 0.08)); }
 
-/* CRT (Phosphor, Amber CRT): glowing glyphs, scanlines, a vignette, a faint flicker.
+/* CRT (Phosphor, Amber CRT): glowing glyphs, scanlines and a vignette.
    The terminal draws no background, so the glow follows the text. */
 body[data-fx="crt"] { --main-bg: var(--bg); text-shadow: 0 0 5px color-mix(in srgb, var(--ring) 45%, transparent); }
 body[data-fx="crt"] .sidebar { background: var(--side-bg); }
@@ -688,9 +674,7 @@ body[data-fx="crt"] .pane::after {
   background:
     repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 0, 0, 0.22) 2px 3px),
     radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.5) 100%);
-  animation: fx-flicker 5s ease-in-out infinite;
 }
-@keyframes fx-flicker { 0%, 100% { opacity: 0.85; } 48% { opacity: 1; } 50% { opacity: 0.78; } 52% { opacity: 1; } }
 
 /* Glass: frosted panes over soft colour */
 body[data-fx="glass"] { background: #0f1320; }
@@ -728,10 +712,9 @@ body[data-fx="paper"] .usage-title, body[data-fx="paper"] .tp-name, body[data-fx
 }
 body[data-fx="paper"] .pane:focus-within { box-shadow: 0 1px 4px rgba(60, 40, 20, 0.16), 0 0 0 1px rgba(60, 40, 20, 0.12); }
 
-/* Ember: firelight breathing up from below, and drifting sparks */
+/* Ember: firelight from below, and sparks */
 body[data-fx="ember"]::before {
   background: radial-gradient(120% 60% at 50% 118%, rgba(255, 110, 30, 0.5), rgba(255, 60, 20, 0.16) 42%, transparent 72%);
-  animation: fx-breathe 7s ease-in-out infinite alternate;
 }
 body[data-fx="ember"]::after {
   bottom: -400px;
@@ -743,28 +726,17 @@ body[data-fx="ember"]::after {
     radial-gradient(1.4px 1.4px at 70px 370px, rgba(255, 180, 90, 0.7), transparent);
   background-size: 300px 400px;
   -webkit-mask-image: linear-gradient(to top, #000 20%, transparent 75%);
-  will-change: transform;
-  animation: fx-sparks 22s linear infinite;
 }
-@keyframes fx-breathe { from { opacity: 0.6; } to { opacity: 1; } }
-@keyframes fx-sparks { to { transform: translateY(-400px); } }
 
-/* Prism: a turning rainbow edge round the focused pane */
-@property --prism-a { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+/* Prism: a rainbow edge round the focused pane */
 body[data-fx="prism"] .pane:focus-within { box-shadow: 0 0 28px -10px #b49cff; }
 body[data-fx="prism"] .pane:focus-within::before {
   content: ""; position: absolute; inset: -2px; border-radius: 7px; padding: 2px; pointer-events: none; z-index: 3;
-  background: conic-gradient(from var(--prism-a), #ff6b8f, #ffd56b, #a6e07a, #6be3c7, #7fd8ff, #b49cff, #ff6b8f);
+  background: conic-gradient(#ff6b8f, #ffd56b, #a6e07a, #6be3c7, #7fd8ff, #b49cff, #ff6b8f);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor; mask-composite: exclude;
-  animation: fx-prism 6s linear infinite;
 }
-@keyframes fx-prism { to { --prism-a: 360deg; } }
-body[data-fx="prism"] .ws-row.selected { background: linear-gradient(90deg, rgba(180, 156, 255, 0.2), rgba(127, 216, 255, 0.06)); }
 
-@media (prefers-reduced-motion: reduce) {
-  body[data-fx]::before, body[data-fx]::after, body[data-fx] .pane::before, body[data-fx] .pane::after { animation: none !important; }
-}
 /* a narrow files pane: the tree above the file, not beside it */
 @container (max-width: 380px) {
   .files .fl-body { flex-direction: column; }

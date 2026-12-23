@@ -19,8 +19,6 @@ const SETTINGS = [
   { key: "light-theme", type: "theme", kind: "light", default: "Maeve Light", label: "Light theme", help: "With match-system, used while the system is light", when: { "match-system": true } },
 
   { key: "background-opacity", type: "number", default: 100, min: 20, max: 100, step: 5, whole: true, label: "Background opacity", help: "In percent: below 100 the desktop shows through. Leaving 100, or going back, needs a restart of Maeve" },
-  { key: "divider-colour", type: "text", default: null, valid: readOneColour, label: "Lines between panes", help: "A colour, e.g. blue or #ff8800" },
-  { key: "divider-width", type: "number", default: 1, min: 1, max: 10, step: 1, whole: true, label: "Their width", help: "In pixels, 1 to 10" },
 
   { section: "Text" },
   { key: "font-family", type: "text", default: null, label: "Font", help: "An installed monospace font, e.g. JetBrains Mono" },

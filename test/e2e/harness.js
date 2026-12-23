@@ -43,7 +43,7 @@ async function launch(dirs, extra = {}) {
     args: [ROOT, "--ozone-platform=headless", "--disable-gpu"],
     cwd: dirs.work,
     env: cleanEnv({
-      MAEVE_STATE_DIR: dirs.state, MAEVE_RUNTIME_DIR: dirs.run, MAEVE_NO_LEGACY: "1", HOME: dirs.home || os.homedir(), ...extra,
+      MAEVE_STATE_DIR: dirs.state, MAEVE_RUNTIME_DIR: dirs.run, HOME: dirs.home || os.homedir(), ...extra,
     }),
     timeout: 30_000,
   });

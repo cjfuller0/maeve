@@ -4,25 +4,8 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { Automations, parse, matches } = require("../src/main/automations");
 const { script, COMMANDS } = require("../src/cli/completion");
-const layouts = require("../src/main/layouts");
 const review = require("../src/main/review");
-
-test("automations: rules, and what happened only ever in variables", async () => {
-  const { rules, problems } = parse('# x\nnotification = a\nstatus "needs input" = b = c\nstatus Ready = d\nnope = e\n');
-  assert.deepEqual(rules.map((r) => [r.event, r.has, r.run]), [["notification", "", "a"], ["status", "needs input", "b = c"], ["status", "ready", "d"]]);
-  assert.equal(problems.length, 1);
-  assert.ok(matches(rules[1], { event: "status", value: "Needs input" }));
-  assert.ok(!matches(rules[1], { event: "status", value: "Ready" }));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-auto-"));
-  fs.writeFileSync(path.join(dir, "a"), `notification = printf %s "$MAEVE_BODY" > ${dir}/out\n`);
-  new Automations(path.join(dir, "a")).happened({ event: "notification", body: "$(touch pwned); `id`" });
-  for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, "out")); i++) await new Promise((r) => setTimeout(r, 20));
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(fs.readFileSync(path.join(dir, "out"), "utf8"), "$(touch pwned); `id`");
-  fs.rmSync(dir, { recursive: true });
-});
 
 test("completion: every shell's script parses, and bash's offers what there is", () => {
   const words = execFileSync("bash", ["-c", `${script("bash")}\nCOMP_WORDS=(maeve config se); COMP_CWORD=2; _maeve; echo "\${COMPREPLY[@]}"; COMP_WORDS=(maeve wo); COMP_CWORD=1; _maeve; echo "\${COMPREPLY[@]}"`], { encoding: "utf8" });
@@ -33,15 +16,6 @@ test("completion: every shell's script parses, and bash's offers what there is",
   }
   const cli = fs.readFileSync(path.join(__dirname, "..", "src", "cli", "maeve.js"), "utf8");
   for (const c of COMMANDS.filter((x) => x !== "help")) assert.ok(cli.includes(`"${c}"`), `${c} is not a command`);
-});
-
-test("a saved layout fits another folder", () => {
-  const l = { split: "h", ratio: 0.5, a: { cwd: "/p/x", id: "aaaaaaaaaaaa", claude: "s" }, b: { tabs: [], cwd: "/etc", run: "top" } };
-  delete l.b.tabs;
-  const saved = layouts.portable(l, "/p");
-  assert.deepEqual(saved.a, { cwd: "x" });
-  assert.deepEqual(layouts.placed(saved, "/q").a, { cwd: "/q/x" });
-  assert.deepEqual(layouts.placed(saved, "/q").b, { cwd: "/etc", run: "top" });
 });
 
 test("committing from the review, and removing a worktree that has nothing unsaved", async () => {
