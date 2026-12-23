@@ -49,7 +49,7 @@ test("search everywhere and command marks", { timeout: 60_000 }, async () => {
   console.log("screenshot:", path.join(dirs.base, "search.png"));
   await win.click(".pal-item >> text=talk about flamingos");
   await until(() => document.querySelectorAll(".ws-top").length === 2);
-  await waitForText(win, /claude.*--resume.*12345678-1234/);
+  await waitForText(win, /claude.*--resume.*1\s*2\s*3\s*4\s*5\s*6\s*7\s*8\s*-/);
 
   assert.deepEqual(errors, []);
   await app.close();

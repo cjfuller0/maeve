@@ -6,6 +6,10 @@ on:
   push:
   pull_request:
   workflow_dispatch: # `gh workflow run CI --ref BRANCH`
+    inputs:
+      macos-e2e:
+        description: only these end-to-end tests, on macOS, by name (e.g. "ssh files")
+        default: ""
 
 permissions:
   contents: read
@@ -13,6 +17,7 @@ permissions:
 jobs:
   unit:
     name: unit tests
+    if: ${{ !inputs.macos-e2e }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -57,3 +62,20 @@ jobs:
             release/*.tar.gz
           if-no-files-found: error
           retention-days: 1 # they are big, and free storage is 500 MB; releases keep theirs
+
+  some:
+    name: some tests on macOS
+    if: ${{ inputs.macos-e2e }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:renderer
+      - run: node --test --test-concurrency=1 $(printf 'test/e2e/%s.e2e.js ' $NAMES)
+        env:
+          NAMES: ${{ inputs.macos-e2e }}

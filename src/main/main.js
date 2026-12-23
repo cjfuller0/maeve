@@ -576,7 +576,7 @@ async function tick() {
     const inherited = new Set(own.flatMap((pid) => ports.get(pid) || []));
     gitByPane = {};
     for (const [id] of shells) {
-      const log = panes[id].vendors.includes("codex") ? procinfo.codexSession(mine[id], table) : null;
+      const log = panes[id].vendors.includes("codex") ? await procinfo.codexSession(mine[id], table) : null;
       panes[id].codex = log?.id || null;
       if (log) codexLogs.set(id, log.file);
       else codexLogs.delete(id);

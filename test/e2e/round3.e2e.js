@@ -72,7 +72,7 @@ test("moving about: last workspace, tabs by number, swipes, even and growing pan
   await swipe(-60);
   assert.equal(await tab(), 0);
   // a Russian keyboard
-  await win.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Щ", code: "KeyO", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })));
+  await win.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Щ", code: "KeyO", [window.__maeve.env.platform === "darwin" ? "metaKey" : "ctrlKey"]: true, shiftKey: true, bubbles: true, cancelable: true })));
   assert.equal(await win.evaluate(() => window.__maeve.cur.tabs.length), 4);
   // even, then growing
   const widths = () => win.evaluate(() => [...window.__maeve.cur.tab.el.querySelectorAll(".pane")].map((e) => Math.round(e.offsetWidth)));

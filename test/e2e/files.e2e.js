@@ -29,7 +29,7 @@ test("files and editor, saved layouts, reopening, broadcast, pane numbers, event
   await win.waitForFunction(() => document.activeElement.classList.contains("cm-content"));
   await win.keyboard.type("// here ");
   await win.waitForSelector(".files .dlg-ok:not([hidden])");
-  await win.keyboard.press("Control+s");
+  await win.keyboard.press("ControlOrMeta+s");
   await win.waitForFunction(() => !window.__maeve.cur.panes[1].dirty);
   assert.equal(fs.readFileSync(path.join(dirs.work, "src", "app.js"), "utf8"), "const a = 1;\n// here const needle = 2;\n");
   // an agent changes it: it follows; or, with unsaved changes here, asks
@@ -37,7 +37,7 @@ test("files and editor, saved layouts, reopening, broadcast, pane numbers, event
   await win.waitForSelector(".cm-content >> text=changed elsewhere", { timeout: 8000 });
   await win.keyboard.type("mine ");
   fs.writeFileSync(path.join(dirs.work, "src", "app.js"), "changed again\n");
-  await win.keyboard.press("Control+s");
+  await win.keyboard.press("ControlOrMeta+s");
   await win.waitForSelector(".dlg >> text=Save over app.js?");
   await win.click(".dlg-back .dlg-ok");
   await win.waitForFunction(() => !window.__maeve.cur.panes[1].dirty);

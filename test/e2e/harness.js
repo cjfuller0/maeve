@@ -56,7 +56,8 @@ async function launch(dirs, extra = {}) {
 }
 
 function tempDirs() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-e2e-"));
+  // macOS: its own temporary folder is behind a symlink, and too long for ssh's sockets
+  const base = fs.mkdtempSync(path.join(process.platform === "darwin" ? "/private/tmp" : os.tmpdir(), "maeve-e2e-"));
   const d = { base, state: path.join(base, "state"), run: path.join(base, "run"), work: path.join(base, "work") };
   for (const k of ["state", "run", "work"]) fs.mkdirSync(d[k], { recursive: true });
   runDirs.push(d.run);

@@ -183,10 +183,19 @@ async function listeningPorts(pids) {
 }
 
 /** {id, file}: the Codex conversation that one of these processes has open, by its log's
- * name. Only where /proc shows open files. */
-function codexSession(pids, table) {
-  for (const pid of pids) {
-    if (vendorOf(table.procs.get(pid)?.args || "") !== "codex") continue;
+ * name. */
+async function codexSession(pids, table) {
+  const isLog = (file) => {
+    const m = file.match(/\/rollout-[^/]*?-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/);
+    return m ? { id: m[1], file } : null;
+  };
+  const mine = pids.filter((pid) => vendorOf(table.procs.get(pid)?.args || "") === "codex");
+  if (IS_MAC) {
+    if (!mine.length) return null;
+    const text = await run("lsof", ["-a", "-w", "-p", mine.join(","), "-Fn"]);
+    return text.split("\n").filter((l) => l[0] === "n").map((l) => isLog(l.slice(1))).find(Boolean) || null;
+  }
+  for (const pid of mine) {
     let fds = [];
     try {
       fds = fs.readdirSync(`/proc/${pid}/fd`);
@@ -196,8 +205,7 @@ function codexSession(pids, table) {
     for (const fd of fds) {
       try {
         const file = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-        const m = file.match(/\/rollout-[^/]*?-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/);
-        if (m) return { id: m[1], file };
+        if (isLog(file)) return isLog(file);
       } catch {
         /* closed since */
       }
