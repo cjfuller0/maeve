@@ -1,42 +1,16 @@
 name: CI
 
-# This repo is private, so runs use up GitHub's free monthly allowance. A macOS minute
-# costs about 10 Linux ones: macOS is left out of pushes to branches other than main.
 on:
   push:
   pull_request:
-  workflow_dispatch: # `gh workflow run CI --ref BRANCH`
-    inputs:
-      macos-e2e:
-        description: only these end-to-end tests, on macOS, by name (e.g. "ssh files")
-        default: ""
-
-permissions:
-  contents: read
 
 jobs:
-  unit:
-    name: unit tests
-    if: ${{ !inputs.macos-e2e }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-
   test:
-    needs: unit
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'push' || github.ref == 'refs/heads/main') && '["macos-latest", "ubuntu-latest"]' || '["ubuntu-latest"]') }}
+        os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15 # a hung test once ran for the default 6 hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,7 +19,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Unit tests
-        if: runner.os == 'macOS' # Linux has just run them
         run: npm test
       - name: End-to-end tests (the real app, driven by Playwright)
         run: npm run test:e2e
@@ -61,21 +34,3 @@ jobs:
             release/*.zip
             release/*.tar.gz
           if-no-files-found: error
-          retention-days: 1 # they are big, and free storage is 500 MB; releases keep theirs
-
-  some:
-    name: some tests on macOS
-    if: ${{ inputs.macos-e2e }}
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build:renderer
-      - run: node --test --test-concurrency=1 $(printf 'test/e2e/%s.e2e.js ' $NAMES)
-        env:
-          NAMES: ${{ inputs.macos-e2e }}

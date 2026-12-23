@@ -120,7 +120,7 @@ start() {
   else (cd "$HOME" && nohup "$APP_BIN" $SANDBOX ${1:+"--cwd=$1"} >/dev/null 2>&1 &); fi
 }
 case "${1:-}" in
-  notify|new|split|list|send|key|read|wait|tab|open|completion|resume|events|attach|teams|tmux|workspace|note|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|theme|themes|config|settings|claude-hook|claude-statusline)
+  notify|new|rename|set-status|clear-status|set-progress|clear-progress|log|clear-log|claude-hook|claude-statusline)
     cli "$@"; exit $? ;;
   help|-h|--help)
     sed -n '3,7p' "$0" | sed 's/^#//'; echo; cli help; exit 0 ;;
@@ -131,7 +131,7 @@ case "${1:-}" in
     [ "$OS" = linux ] && rmdir "$(dirname "$APP")" 2>/dev/null
     [ "$OS" = linux ] && rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/maeve.desktop"
     rm -f "$0"
-    echo "Maeve is uninstalled. Your settings are still in ~/.config/maeve; saved sessions are kept too."
+    echo "Maeve is uninstalled. Your sessions and settings are still in its settings folder."
     exit 0 ;;
   "")
     start; exit 0 ;;
@@ -139,7 +139,7 @@ esac
 # maeve DIR: a workspace there, starting Maeve first if it isn't running
 [ -d "$1" ] || { echo "maeve: no such directory: $1 (see maeve help)" >&2; exit 2; }
 dir=$(cd "$1" && pwd)
-cli new --cwd "$dir" >/dev/null 2>&1 && exit 0
+cli new --cwd "$dir" 2>/dev/null && exit 0
 start "$dir"
 EOF
 chmod 755 "$launcher"
