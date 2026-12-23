@@ -85,6 +85,35 @@ async function worktree(dir, branch, there = null) {
   return { path: to, made: true };
 }
 
+/** Commit everything the review shows, and maybe push. Hooks and signing are git's to do. */
+async function commit(dir, message, push, there = null) {
+  const git = there ? overThere(there) : here;
+  if (!message.trim()) throw new Error("a commit needs a message");
+  const root = (await git(dir, "rev-parse", "--show-toplevel")).trim();
+  await git(root, "add", "-A");
+  await git(root, "commit", "-q", "-m", message);
+  if (!push) return {};
+  const branch = (await git(root, "symbolic-ref", "--short", "HEAD")).trim();
+  const tracks = await git(root, "rev-parse", "--abbrev-ref", "@{upstream}").then(() => true, () => false);
+  await git(root, "push", "-q", ...(tracks ? [] : ["-u", "origin", branch])).catch((e) => { throw new Error(`Committed, but not pushed: ${e.message}`); });
+  return { pushed: true };
+}
+
+/** {clean} if dir is the top of a worktree that `git worktree add` made, else null. */
+async function isWorktree(dir, there = null) {
+  const git = there ? overThere(there) : here;
+  const [top, own, common] = (await git(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")).trim().split("\n");
+  if (own === common || top !== dir) return null;
+  return { clean: !(await git(dir, "status", "--porcelain")).trim() };
+}
+
+/** Remove a worktree's folder. Its branch stays; git refuses if there is unsaved work. */
+async function removeWorktree(dir, there = null) {
+  const git = there ? overThere(there) : here;
+  const common = (await git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
+  await git(path.posix.dirname(common), "worktree", "remove", "--", dir);
+}
+
 /** Custom commands for the palette: "Name = command" lines, the user's and the project's. */
 function customCommands(userFile, dir) {
   const read = (file, from) => {
@@ -106,4 +135,4 @@ function customCommands(userFile, dir) {
   return out;
 }
 
-module.exports = { changes, worktree, customCommands };
+module.exports = { commit, isWorktree, removeWorktree, changes, worktree, customCommands };

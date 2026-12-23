@@ -56,6 +56,8 @@ const SETTINGS = [
   { key: "show-preview", type: "bool", default: true, label: "Live preview", help: "Show the latest lines of each workspace's terminals" },
   { key: "hover-preview", type: "bool", default: true, label: "Preview on hover", help: "Point at a workspace to see its terminals" },
 
+  { key: "tidy-worktrees", type: "bool", default: true, label: "Offer to remove worktrees", help: "When you close a worktree's workspace and everything in it is committed" },
+
   { section: "Notifications" },
   { key: "desktop-notifications", type: "bool", default: true, label: "Desktop notifications", help: "When an agent needs you and Maeve isn't focused" },
   { key: "notification-sound", type: "bool", default: true, label: "Sound", help: "Play the system's sound with them" },

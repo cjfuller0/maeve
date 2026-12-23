@@ -26,6 +26,7 @@ const review = require("./review");
 const handoff = require("./handoff");
 const files = require("./files");
 const layouts = require("./layouts");
+const { Automations } = require("./automations");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
@@ -195,7 +196,9 @@ function raise() {
 
 /** `maeve events`: connections that hear what happens, as JSON lines. */
 const listeners = new Set();
+const automations = new Automations(path.join(path.dirname(SETTINGS_FILE), "automations"), { MAEVE_SOCKET: SOCK });
 function tellListeners(ev) {
+  automations.happened(ev);
   if (!listeners.size) return;
   const line = `${JSON.stringify({ time: new Date().toISOString(), ...ev })}\n`;
   for (const c of listeners) c.write(line);
@@ -379,12 +382,12 @@ function spawnPane({ paneId, cwd, run, cols, rows, ssh, claude: sid }) {
 }
 
 function wirePtys() {
-  ptys.on("data", (id, data) => send("pty:data", id, data));
+  ptys.on("data", (id, data) => { lastOutput = Date.now(); send("pty:data", id, data); });
   ptys.on("started", (id, info) => send("pty:started", id, info));
   ptys.on("failed", (id, message) => send("pty:data", id, `\r\nmaeve: ${message}\r\n`));
   ptys.on("exit", (id) => !quitting && send("pty:exit", id));
   ptys.on("guest", (id, cols, rows) => send("pty:guest", id, cols, rows));
-  remotes.on("data", (id, data, replay) => send("pty:data", id, data, replay));
+  remotes.on("data", (id, data, replay) => { lastOutput = Date.now(); send("pty:data", id, data, replay); });
   remotes.on("started", (id, info) => send("pty:started", id, info));
   remotes.on("exit", (id) => !quitting && send("pty:exit", id));
   remotes.on("info", onRemoteInfo);
@@ -399,6 +402,7 @@ function wirePtys() {
 // ---------------------------------------------------------------- probes
 // every second: foreground commands; every 3s: cwd, ports, git, running agents
 let ticks = 0;
+let lastOutput = 0;
 const proxied = new Set(); // ssh hosts with browser panes
 let remoteVendors = new Map(); // pane id -> vendors
 
@@ -451,6 +455,10 @@ function onRemoteInfo({ ps, panes }) {
 async function tick() {
   ticks++;
   if (!win || quitting) return;
+  // nothing was typed or printed lately: what runs hasn't changed much either
+  const quiet = Date.now() - lastOutput > 5000 && !forceSlow;
+  if (quiet && ticks % 3 !== 1) return;
+  if (quiet && !win.isVisible() && ticks % 15 !== 1) return;
   remotes.askInfo();
   remoteVendors = new Map([...remoteVendors].filter(([id]) => remotes.has(id)));
   if (!ptys.pids().length && !remoteVendors.size && !runningVendors.size) return;
@@ -762,6 +770,9 @@ function wireIpc() {
   };
   ipcMain.handle("git:changes", outcome((dir, since, host) => review.changes(String(dir), since, host ? remotes.host(host) : null)));
   ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null)));
+  ipcMain.handle("git:commit", outcome((dir, message, push, host) => review.commit(String(dir), String(message), !!push, host ? remotes.host(host) : null)));
+  ipcMain.handle("git:remove-worktree", outcome((dir, host) => review.removeWorktree(String(dir), host ? remotes.host(host) : null)));
+  ipcMain.handle("git:is-worktree", outcome((dir, host) => review.isWorktree(String(dir), host ? remotes.host(host) : null)));
   ipcMain.handle("work:send", outcome(async (dir, host) => handoff.send(String(dir), await remotes.ready(host))));
   ipcMain.handle("work:fetch", outcome(async (dir, host) => handoff.fetch(String(dir), await remotes.ready(host))));
   const FILE_OPS = { list: files.list, stamp: files.stamp, read: files.read, write: files.write, find: files.find, locate: files.locate };

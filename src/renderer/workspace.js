@@ -5,6 +5,7 @@ import { Pane } from "./pane.js";
 import { BrowserPane } from "./browser.js";
 import { ReviewPane } from "./review.js";
 import { FilesPane } from "./files.js";
+import { ask } from "./dialog.js";
 import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
 import { folderColour } from "../shared/colours.js";
 
@@ -150,7 +151,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, status: node?.status }, this.app);
+    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, resume: node?.resume, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -197,6 +198,7 @@ export class Workspace {
         const run = n.pane.vendors[0] ? AGENTS[n.pane.vendors[0]] : n.pane.fg && !n.pane.fg.endsWith("…") ? n.pane.fg : null;
         if (run) leaf.run = run;
       }
+      if (n.pane.resume) leaf.resume = n.pane.resume;
       if (n.pane.codex) leaf.codex = n.pane.codex;
       if (n.pane.claude) leaf.claude = n.pane.claude;
       if (Object.keys(n.pane.status).length) leaf.status = n.pane.status;
@@ -431,8 +433,17 @@ export class Workspace {
     return this._parentOf(target, n.b, n, "b");
   }
 
-  close() {
+  async close() {
+    const dirs = [...new Set(this.panes.filter((p) => p.term).map((p) => p.cwd()))];
     for (const p of [...this.panes]) p.hangup();
+    // a worktree nobody else is in, with nothing unsaved: its folder has done its job
+    if (dirs.length !== 1 || !this.app.settings["tidy-worktrees"]) return;
+    const [dir] = dirs;
+    const r = await window.maeve.isWorktree(dir, this.ssh);
+    if (!r.ok?.clean || this.app.allWs().some((ws) => ws !== this && ws.ssh === this.ssh && ws.panes.some((p) => `${p.cwd()}/`.startsWith(`${dir}/`)))) return;
+    if (!await ask({ title: `Remove the worktree ${basename(dir)}?`, text: `Everything in it is committed. The branch stays; only the folder goes:\n${dir}`, ok: "Remove folder" })) return;
+    const gone = await window.maeve.removeWorktree(dir, this.ssh);
+    if (gone.error && this.app.cur) this.app.notify(this.app.cur.focused, "", `Couldn't remove ${dir}: ${gone.error}`);
   }
 
   focusDirection(dx, dy) {

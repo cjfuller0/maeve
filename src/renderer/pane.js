@@ -18,7 +18,7 @@ const api = window.maeve;
 const FILE = /(?<![\w/:.@-])((?:~\/|\.{0,2}\/)?(?:[\w@.+-]+\/)*[\w@+-][\w@.+-]*\.[A-Za-z]\w{0,9})(?::(\d+))?(?![\w/])/g;
 
 export class Pane {
-  constructor(ws, { id, cwd, run, claude, status, name }, app) {
+  constructor(ws, { id, cwd, run, claude, status, name, resume }, app) {
     this.ws = ws;
     this.app = app;
     this.id = /^[0-9a-f]{12}$/.test(id || "") ? id : newId();
@@ -26,6 +26,7 @@ export class Pane {
     this.curCwd = this.startCwd;
     this.run = run || null;
     this.name = name || null;
+    this.resume = resume || null; // what `maeve resume set` said to start when it is back
     this.claude = claude || null; // Claude Code session id, for restore
     this.status = {}; // key -> {value, icon, color, priority, owner}
     this.osc = null; // {state, pct} from OSC 9;4

@@ -33,6 +33,8 @@ const USAGE = `usage:
   maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--group G] [--pin|--unpin]
   maeve open FILE[:LINE]                in the files pane, beside this terminal
   maeve layout save NAME | open NAME [--cwd DIR] | list
+  maeve resume set COMMAND... | clear   what this terminal runs when it is back after a reboot
+  maeve completion bash|zsh|fish        Tab completion for terminals outside Maeve
   maeve events                          what happens, as JSON lines (notifications, status, panes)
   maeve layout tiled|main-vertical|...  arrange this tab's panes
   maeve zoom [PANE] | swap PANE PANE | resize [PANE] left|right|up|down [PERCENT]
@@ -580,6 +582,19 @@ async function main(argv) {
       if (!m) throw new Error("usage: maeve open FILE[:LINE]");
       const file = path.resolve(m[1]);
       await ask({ cmd, pane: surface, file, line: +m[2] || 0, dir: fs.existsSync(file) && fs.statSync(file).isDirectory() });
+      return;
+    }
+    case "completion": {
+      const text = require("./completion").script(rest[0]);
+      if (!text) throw new Error("usage: maeve completion bash | zsh | fish   (Maeve's own terminals have it already)");
+      return process.stdout.write(text);
+    }
+    case "resume": {
+      // what this terminal starts when it is back after a restart of the computer
+      needSurface();
+      const { run } = beforeCommand(rest.slice(1), [], []);
+      if (!["set", "clear"].includes(rest[0]) || (rest[0] === "set") !== !!run) throw new Error("usage: maeve resume set COMMAND... | clear");
+      await ask({ cmd, pane: surface, run });
       return;
     }
     case "events": {

@@ -6,6 +6,7 @@
 // --rcfile; fish an --init-command. Other shells just get the environment PATH.
 const fs = require("fs");
 const path = require("path");
+const { script } = require("../cli/completion");
 
 const ZSH = {
   ".zshenv": `# Maeve: run the user's .zshenv, then carry on with Maeve's dotfiles
@@ -25,6 +26,7 @@ ZDOTDIR="$MAEVE_ZDOTDIR"
 [ -n "$MAEVE_BIN" ] && path=("$MAEVE_BIN" \${path:#$MAEVE_BIN})
 export PATH
 unset MAEVE_ZDOTDIR
+[ -r "$MAEVE_COMPLETION/zsh" ] && . "$MAEVE_COMPLETION/zsh"
 # From here zsh reads the user's .zlogin itself, from the user's ZDOTDIR.
 `,
 };
@@ -44,6 +46,7 @@ if [ -n "$MAEVE_BIN" ]; then
   export PATH
 fi
 unset MAEVE_LOGIN
+[ -r "$MAEVE_COMPLETION/bash" ] && . "$MAEVE_COMPLETION/bash"
 `;
 
 /** Writes the integration files into dir; returns dir. */
@@ -52,6 +55,9 @@ function install(dir) {
   fs.mkdirSync(zdir, { recursive: true, mode: 0o700 });
   for (const [name, text] of Object.entries(ZSH)) fs.writeFileSync(path.join(zdir, name), text);
   fs.writeFileSync(path.join(dir, "bashrc"), BASHRC);
+  const to = path.join(dir, "completion");
+  fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  for (const s of ["bash", "zsh", "fish"]) fs.writeFileSync(path.join(to, s), script(s));
   return dir;
 }
 
@@ -61,7 +67,7 @@ function install(dir) {
  */
 function spawnSpec(shell, { integrationDir, binDir, login, env }) {
   const name = path.basename(shell);
-  const e = { ...env, MAEVE_BIN: binDir };
+  const e = { ...env, MAEVE_BIN: binDir, MAEVE_COMPLETION: path.join(integrationDir, "completion") };
   e.PATH = [binDir, ...(env.PATH || "/usr/bin:/bin").split(":").filter((p) => p && p !== binDir)].join(":");
   if (name === "zsh") {
     if (env.ZDOTDIR) e.MAEVE_USER_ZDOTDIR = env.ZDOTDIR;
@@ -73,7 +79,7 @@ function spawnSpec(shell, { integrationDir, binDir, login, env }) {
     return { file: shell, args: ["--rcfile", path.join(integrationDir, "bashrc"), "-i"], env: e };
   }
   if (name === "fish") {
-    const init = `set -gx PATH "$MAEVE_BIN" (string match -v -- "$MAEVE_BIN" $PATH)`;
+    const init = `set -gx PATH "$MAEVE_BIN" (string match -v -- "$MAEVE_BIN" $PATH); test -r "$MAEVE_COMPLETION/fish"; and source "$MAEVE_COMPLETION/fish"`;
     return { file: shell, args: [...(login ? ["-l"] : []), "--init-command", init], env: e };
   }
   return { file: shell, args: login ? ["-l"] : [], env: e };

@@ -3,6 +3,7 @@
 import { el, newId, basename } from "./util.js";
 import { parseDiff, reviewMessage } from "../shared/diff.js";
 import { reply } from "./alerts.js";
+import { ask } from "./dialog.js";
 
 const api = window.maeve;
 const MANY = 1500; // lines; a larger file starts folded
@@ -18,10 +19,11 @@ export class ReviewPane {
     this.$since = el("select.set-input", { "aria-label": "Compare with", on: { change: (e) => { this.since = e.target.value; this.last = null; this.load(); } } },
       el("option", { value: "commit", text: "Not committed" }), el("option", { value: "branch", text: "Whole branch" }));
     this.$sum = el("span.rv-sum");
+    this.$commit = el("button.set-btn", { text: "Commit…", on: { click: () => this.commit() } });
     this.$send = el("button.set-btn.dlg-ok", { on: { click: () => this.send() } });
     this.$body = el("div.rv-body", { tabindex: "0", role: "region", "aria-label": "Changes", on: { focusin: () => app.onPaneFocus(this) } });
     this.el = el("div.pane.browser.review",
-      el("div.br-bar", this.$since, this.$sum, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
+      el("div.br-bar", this.$since, this.$sum, this.$commit, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
       this.$body);
     this.el.pane = this;
     this.drawSend();
@@ -122,11 +124,25 @@ export class ReviewPane {
     area.focus();
   }
 
+  async commit() {
+    const n = this.files.length;
+    const message = await ask({ title: `Commit ${n} file${n === 1 ? "" : "s"}`, text: "Everything that isn't committed yet, new files too.", input: true, placeholder: "Message", ok: "Commit", also: "Commit and push" });
+    if (!message) return;
+    const push = message.also === true;
+    this.$sum.textContent = push ? "Committing and pushing…" : "Committing…";
+    const r = await api.commit(this.dir, push ? message.value : message, push, this.ws.ssh);
+    this.last = null;
+    await this.load();
+    if (r.error) this.$sum.textContent = r.error;
+    else this.$sum.textContent = r.ok.pushed ? "Committed and pushed" : "Committed";
+  }
+
   agent() {
     return this.ws.panes.find((p) => p.vendors.length);
   }
 
   drawSend() {
+    this.$commit.hidden = this.since !== "commit" || !this.files?.length;
     const n = this.comments.size;
     this.$send.hidden = !n;
     this.$send.textContent = `Send ${n} comment${n === 1 ? "" : "s"}`;

@@ -205,6 +205,12 @@ const COMMANDS = {
     return { pane: ws?.panes[0].id || null };
   },
 
+  resume(app, m) {
+    findPane(app, m.pane).resume = m.run || null;
+    app.saveSoon();
+    return {};
+  },
+
   layout(app, m) {
     const { ws } = findPane(app, m.pane);
     ws.arrange(m.how, m.ratio);

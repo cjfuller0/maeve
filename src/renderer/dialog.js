@@ -10,7 +10,7 @@ export function ask(opts) {
   return mine;
 }
 
-function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", value = "", empty = false, suggest = [] }) {
+function show({ title, text, ok = "OK", secret = false, input = false, placeholder = "", value = "", empty = false, suggest = [], also = null }) {
   return new Promise((resolve) => {
     const before = document.activeElement;
     const done = (v) => {
@@ -27,7 +27,9 @@ function show({ title, text, ok = "OK", secret = false, input = false, placehold
     const box = el("div.dlg", { role: "dialog", "aria-modal": "true", "aria-label": title },
       el("b", { text: title }), text ? el("div.dlg-text", { text }) : null, field,
       suggest.length ? el("datalist", { id: "dlg-suggest" }, suggest.map((s) => el("option", { value: s }))) : null,
-      el("div.dlg-foot", el("button.set-btn", { text: "Cancel", on: { click: () => done(null) } }), yes));
+      el("div.dlg-foot", el("button.set-btn", { text: "Cancel", on: { click: () => done(null) } }),
+        // a second way to accept: {value, also: true}
+        also ? el("button.set-btn", { text: also, on: { click: () => (field && !field.value.trim() ? field.focus() : done({ value: field?.value, also: true })) } }) : null, yes));
     const back = el("div.dlg-back", {
       on: {
         keydown: (e) => {

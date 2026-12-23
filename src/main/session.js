@@ -43,7 +43,7 @@ function withRestoreCommands(data, opts) {
       return;
     }
     const id = typeof node.id === "string" && /^[0-9a-f]{12}$/.test(node.id) ? node.id : null;
-    const run = restoreCommand(id, node.claude || null, opts) || codexCommand(node.codex);
+    const run = restoreCommand(id, node.claude || null, opts) || codexCommand(node.codex) || (typeof node.resume === "string" && node.resume) || null;
     if (run) node.run = run;
   };
   const each = (list) => {
