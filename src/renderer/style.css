@@ -769,6 +769,8 @@ body[data-holiday] .side-top, body[data-holiday] .main-top, body[data-holiday] .
 body[data-holiday] .side-top::before, body[data-holiday] .main-top::before {
   content: ""; position: absolute; inset: 0 0 auto; height: 16px; background: var(--garland) repeat-x; pointer-events: none; opacity: 0.9;
 }
+.holiday-btn { margin-right: auto; font-size: 14px; }
+.holiday-btn[hidden] { display: none; }
 .holiday-fall { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; }
 .holiday-fall span { position: absolute; top: -26px; opacity: 0; animation: holiday-fall linear both; }
 @keyframes holiday-fall {

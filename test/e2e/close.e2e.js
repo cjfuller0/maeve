@@ -47,6 +47,7 @@ test("workspaces close from the sidebar, and ask while an agent works", { timeou
     Object.defineProperty(p, "asking", { get: () => ({ t: Date.now(), text: "?" }), set() {} });
   });
   await win.hover(row("three"));
+  await win.hover(row("three"));
   await win.click(`${row("three")} .ws-close`);
   await win.waitForSelector(".dlg >> text=Codex is in the middle of something");
   await win.keyboard.press("Escape");

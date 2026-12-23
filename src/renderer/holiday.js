@@ -1,7 +1,11 @@
 // Holiday decorations: a garland along the top, the current workspace in the day's colour,
 // and for a moment something falling over the sidebar. Never over a terminal.
 import { el } from "./util.js";
-import { holidayFor } from "../shared/holidays.js";
+import { HOLIDAYS, holidayFor } from "../shared/holidays.js";
+
+const api = window.maeve;
+const NAMES = { halloween: "Halloween", thanksgiving: "Thanksgiving", christmas: "Christmas", "new-year": "New Year", valentines: "Valentine's Day", easter: "Easter" };
+const SIGNS = { halloween: "🎃", thanksgiving: "🦃", christmas: "🎄", "new-year": "🎉", valentines: "💝", easter: "🐣" };
 
 const FALL_MS = 16_000;
 
@@ -50,6 +54,13 @@ export class Holiday {
     this.now = next;
     this.$fall?.remove();
     const { body } = document;
+    const { $holiday } = this.app;
+    $holiday.hidden = !next;
+    if (next) {
+      $holiday.textContent = SIGNS[next];
+      $holiday.title = `${NAMES[next]} decorations: click to turn them off or change them`;
+      $holiday.setAttribute("aria-label", $holiday.title);
+    }
     if (next) {
       body.dataset.holiday = next;
       body.style.setProperty("--garland", garland(LOOKS[next]));
@@ -59,6 +70,17 @@ export class Holiday {
       body.style.removeProperty("--garland");
     }
     this.app.applyChosen();
+  }
+
+  /** Off, or another: from the button that is there while they are up. */
+  async menu() {
+    const id = await api.popupMenu([
+      { id: "off", label: "Turn Off Holiday Decorations" },
+      null,
+      ...HOLIDAYS.filter((h) => h !== this.now).map((h) => ({ id: h, label: `${SIGNS[h]} ${NAMES[h]}` })),
+      ...(this.app.settings.holiday === "auto" ? [] : [{ id: "auto", label: "Each Around Its Date" }]),
+    ]);
+    if (id) this.app.changeSettings({ holiday: id });
   }
 
   /** Once, when they go up: it would be in the way for longer, and cost power. */

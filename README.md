@@ -60,7 +60,8 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Your look**: a theme or icon for one workspace, see-through windows, the colours of statuses
   and dividers, and *Only the Terminals* to hide everything else.
 - **Holidays**: decorations for Halloween, Thanksgiving, Christmas, New Year, Valentine's Day and
-  Easter, each around its date. `holiday` keeps one up all year, or turns them `off`.
+  Easter, each around its date. The button at the top of the sidebar, there while they are up, turns them
+  off or picks another; so does the `holiday` setting.
 - **System monitor** in the sidebar, after btop, for this computer and each server: CPU, each core and memory, and the GPU
   (`show-gpu`: `always`, `never`, or `auto` for only while a local model is loaded in Ollama,
   llama.cpp, vLLM, LM Studio, MLX and others).

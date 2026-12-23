@@ -133,6 +133,7 @@ class App {
     this.$title = el("div.title");
     this.$sidebar = el("aside.sidebar",
       el("div.side-top.drag",
+        this.$holiday = el("button.tool.holiday-btn", { hidden: true, on: { click: () => this.holiday.menu() } }),
         el("div.tools",
           btn("sidebar", `Toggle sidebar (${k("⌘⇧B", "Ctrl+Shift+B")})`, () => this.toggleSidebar()),
           btn("plus", `New workspace (${k("⌘T", "Ctrl+Shift+T")}; child workspace: ${k("⌥⌘T", "Ctrl+Shift+N")})`, () => this.newWorkspace()),
@@ -1192,6 +1193,7 @@ class App {
       },
       "workspace-theme": () => ws && this.askTheme(ws),
       "workspace-icon": () => ws && this.askIcon(ws),
+      "holiday-off": () => this.changeSettings({ holiday: "off" }),
       "reveal-folder": () => ws && !ws.ssh && p && api.reveal(p.cwd()),
       "copy": () => {
         if (p?.kind === "browser" && document.activeElement === p.view) return p.view.copy();
