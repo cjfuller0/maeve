@@ -100,6 +100,7 @@ export class Workspace {
   }
 
   showTab(t, focus = true) {
+    if (this.zoomed && this.tabOf(this.zoomed) !== t) this.zoom(null); // it would hide this tab's panes
     this.tab = t;
     for (const x of this.tabs) x.el.classList.toggle("on", x === t);
     this.drawTabs();
@@ -340,7 +341,7 @@ export class Workspace {
 
   /** The pane's shell exited: drop it, collapsing its split. */
   closePane(p) {
-    this.app.remember(this, p);
+    if (!this.closing) this.app.remember(this, p); // else it is remembered whole, or archived
     const was = this._remove(p);
     if (!was) return;
     this.app.forgetPane(p);
@@ -503,15 +504,22 @@ export class Workspace {
     return this._parentOf(target, n.b, n, "b");
   }
 
-  async close(keepFolder = false) {
+  /** archived: it is kept elsewhere, and so is its folder. */
+  async close(archived = false) {
+    if (!archived) this.app.rememberWs(this);
+    this.closing = true;
     const dirs = [...new Set(this.panes.filter((p) => p.term).map((p) => p.cwd()))];
-    for (const p of [...this.panes]) p.hangup();
+    Promise.all([...this.panes].map((p) => p.hangup())).then(() => {
+      // the user kept a file that isn't saved: what is left closes by itself later
+      if (this.panes.some((p) => p.dirty)) this.closing = false;
+    });
     // a worktree nobody else is in, with nothing unsaved: its folder has done its job
-    if (keepFolder || dirs.length !== 1 || !this.app.settings["tidy-worktrees"]) return;
+    if (archived || dirs.length !== 1 || !this.app.settings["tidy-worktrees"]) return;
     const [dir] = dirs;
     const r = await window.maeve.isWorktree(dir, this.ssh);
     if (!r.ok?.clean || this.app.allWs().some((ws) => ws !== this && ws.ssh === this.ssh && ws.panes.some((p) => `${p.cwd()}/`.startsWith(`${dir}/`)))) return;
-    if (!await ask({ title: `Remove the worktree ${basename(dir)}?`, text: `Everything in it is committed. The branch stays; only the folder goes:\n${dir}`, ok: "Remove folder" })) return;
+    const { ignored } = r.ok;
+    if (!await ask({ title: `Remove the worktree ${basename(dir)}?`, text: `${ignored.length ? "Everything git keeps is committed, and the branch stays. But these are ignored by git, and would be gone for good:" : "Everything in it is committed. The branch stays; only the folder goes:"}\n${ignored.length ? `${ignored.slice(0, 8).join("\n")}${ignored.length > 8 ? `\nand ${ignored.length - 8} more` : ""}\n\nThe folder: ` : ""}${dir}`, ok: "Remove folder" })) return;
     const gone = await window.maeve.removeWorktree(dir, this.ssh);
     if (gone.error && this.app.cur) this.app.notify(this.app.cur.focused, "", `Couldn't remove ${dir}: ${gone.error}`);
   }

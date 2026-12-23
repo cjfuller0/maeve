@@ -76,11 +76,17 @@ test("committing from the review, and removing a worktree that has nothing unsav
   await assert.rejects(review.commit(dir, "second", true), /Committed, but not pushed/);
   const { path: tree } = await review.worktree(dir, "side");
   assert.equal(await review.isWorktree(dir), null);
-  assert.deepEqual(await review.isWorktree(tree), { clean: true });
+  assert.deepEqual(await review.isWorktree(tree), { clean: true, ignored: [] });
   fs.writeFileSync(path.join(tree, "b"), "1");
-  assert.deepEqual(await review.isWorktree(tree), { clean: false });
+  assert.deepEqual(await review.isWorktree(tree), { clean: false, ignored: [] });
   await assert.rejects(review.removeWorktree(tree));
   fs.rmSync(path.join(tree, "b"));
+  // what git ignores would go with the folder: it is named
+  fs.appendFileSync(path.join(dir, ".git", "info", "exclude"), ".env\nout\n");
+  fs.writeFileSync(path.join(tree, ".env"), "1");
+  fs.mkdirSync(path.join(tree, "out"));
+  fs.writeFileSync(path.join(tree, "out", "x"), "1");
+  assert.deepEqual(await review.isWorktree(tree), { clean: true, ignored: [".env", "out/"] });
   await review.removeWorktree(tree);
   assert.ok(!fs.existsSync(tree) && git("branch", "--list", "side"));
   fs.rmSync(top, { recursive: true });

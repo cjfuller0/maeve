@@ -63,6 +63,18 @@ test("panes are arranged, moved and zoomed; tmux's commands; attach from another
   const w = await win.evaluate((i) => [window.__maeve.panesById.get(i).host.offsetWidth, window.__maeve.cur.el.offsetWidth], id.a);
   assert.ok(w[0] > w[1] - 40, `zoomed: ${w}`);
   await maeve("zoom", id.a);
+  // another tab isn't hidden by a pane that fills this one
+  await maeve("zoom", id.a);
+  const seen = await win.evaluate((i) => {
+    const a = window.__maeve; const p = a.panesById.get(i); const { ws } = p; const { tab } = ws;
+    const fresh = ws.newTab();
+    const how = [getComputedStyle(fresh.el).visibility, ws.zoomed];
+    fresh.hangup();
+    ws.showTab(tab);
+    return how;
+  }, id.a);
+  assert.deepEqual(seen, ["visible", null]);
+  await win.waitForFunction((i) => window.__maeve.panesById.get(i).ws.tabs.length === 1, id.a);
   await new Promise((r) => setTimeout(r, 200));
   assert.ok((await widths()).every((x) => x < w[1] - 40));
 

@@ -104,6 +104,8 @@ function optionIsAlt(setting, side) {
   return setting !== "text";
 }
 
+const ORDER = ["Ctrl", "Alt", "Shift", "Super", "Cmd"];
+
 /** A shortcut in its usual spelling, or {error}. It needs a modifier, or to be an F key. */
 function readShortcut(text) {
   const parts = String(text).trim().replace(/\+\+$/, "+Plus").split("+").map((x) => x.trim());
@@ -113,7 +115,7 @@ function readShortcut(text) {
   const fkey = /^f([1-9]|1\d|2[0-4])$/i.test(key);
   if (mods.includes(undefined) || !(named || fkey || /^[\x21-\x7e]$/.test(key))) return { error: `"${text}" is not a shortcut (like Ctrl+Shift+X or F12)` };
   if (!fkey && !mods.some((m) => m !== "Shift")) return { error: `"${text}" needs Ctrl, Alt or Cmd, or you couldn't type it any more` };
-  return { value: [...new Set(mods), named || key.toUpperCase()].join("+") };
+  return { value: [...ORDER.filter((m) => mods.includes(m)), named || key.toUpperCase()].join("+") };
 }
 
 /** "split-right: Ctrl+Alt+S, find: none" -> {map: {command: shortcut or null}} or {error}. */
@@ -150,12 +152,20 @@ function readKeyList(text) {
 function shortcuts(mac, text) {
   const own = readShortcuts(text).map || {};
   const taken = new Set(Object.values(own));
+  const inOrder = (key) => key && readShortcut(key).value;
   const out = {};
   for (const [cmd, [, m, l]] of Object.entries(COMMANDS)) {
     const usual = mac ? m : l;
-    out[cmd] = cmd in own ? own[cmd] : taken.has(usual) ? null : usual;
+    out[cmd] = cmd in own ? own[cmd] : taken.has(inOrder(usual)) ? null : usual;
   }
   return out;
+}
+
+/** What full-screen programs get instead of Maeve: what the setting says, and F3, which is
+ * theirs in htop, mc and others, unless Find Next has another key. */
+function fullScreenKeys(mac, text, own) {
+  const all = shortcuts(mac, own);
+  return [...(readKeyList(text).list || []), ...[all["find-next"], all["find-prev"]].filter((k) => /^(Shift\+)?F\d+$/.test(k || ""))];
 }
 
 const PLACES = { "[": "BracketLeft", "]": "BracketRight", ";": "Semicolon", "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", "\\": "Backslash", "`": "Backquote", "-": "Minus", "=": "Equal" };
@@ -184,4 +194,4 @@ function pressed(e, shortcut) {
 /** Only while a browser pane has the focus: a terminal needs those keys itself. */
 const IN_BROWSER = Object.keys(COMMANDS).filter((c) => c.startsWith("browser-"));
 
-module.exports = { numberKeys, optionIsAlt, COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, pressed };
+module.exports = { numberKeys, optionIsAlt, COMMANDS, IN_BROWSER, readShortcut, readShortcuts, readKeyList, shortcuts, fullScreenKeys, pressed };

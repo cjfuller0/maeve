@@ -216,12 +216,14 @@ async function commit(dir, message, andPush, there = null, only = null) {
   return { pushed: true };
 }
 
-/** {clean} if dir is the top of a worktree that `git worktree add` made, else null. */
+/** {clean, ignored: what git leaves out, and would be gone too} if dir is the top of a worktree that `git worktree add` made, else null. */
 async function isWorktree(dir, there = null) {
   const git = there ? overThere(there) : here;
   const [top, own, common] = (await git(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")).trim().split("\n");
   if (own === common || top !== dir) return null;
-  return { clean: !(await git(dir, "status", "--porcelain")).trim() };
+  const all = (await git(dir, "status", "--porcelain", "--ignored", "-z")).split("\0").filter(Boolean);
+  const ignored = all.filter((l) => l.startsWith("!! ")).map((l) => l.slice(3));
+  return { clean: all.length === ignored.length, ignored };
 }
 
 /** Remove a worktree's folder. Its branch stays; git refuses if there is unsaved work. */

@@ -143,18 +143,19 @@ function check(key, raw) {
       return bad ? { error: `${key}: "${bad}" is not one of ${s.options.join(", ")}` } : { value: items };
     }
     default:
-      if (text && s.valid?.(text).error) return { error: `${key}: ${s.valid(text).error}` };
-      return text ? { value: text } : { error: `${key} is empty` };
+      if (!text) return { error: `${key} is empty` };
+      const r = s.valid?.(text);
+      return r?.error ? { error: `${key}: ${r.error}` } : { value: r?.value ?? text }; // in its usual spelling, if it has one
   }
 }
 
-/** "key = value  # note" -> {key, raw, note}, or null for anything else. */
+/** "key = value  # note" -> {key, raw, note}, or null for anything else. #ff8800 is no note. */
 function readLine(line) {
   const m = line.match(/^\s*([A-Za-z][\w-]*)\s*=\s*(.*?)\s*$/);
   if (!m) return null;
   const quoted = m[2].match(/^"([^"]*)"\s*(#.*)?$/);
   if (quoted) return { key: normKey(m[1]), raw: quoted[1], note: quoted[2] || "" };
-  const plain = m[2].match(/^(.*?)(?:(?:^|\s+)(#.*))?$/);
+  const plain = m[2].match(/^(.*?)(?:(?:^|\s+)(#(?![0-9a-f]{6}(?:[\s,]|$)).*))?$/i);
   return { key: normKey(m[1]), raw: plain[1], note: plain[2] || "" };
 }
 

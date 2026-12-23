@@ -34,7 +34,7 @@ const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
 const settingsFile = require("../shared/settings-file");
 const { same, defaults, fromAppearance } = require("../shared/settings");
-const { readKeyList, pressed, shortcuts, IN_BROWSER } = require("../shared/keys");
+const { fullScreenKeys, pressed, shortcuts, IN_BROWSER } = require("../shared/keys");
 const { themesIn } = require("../shared/ghostty");
 
 const IS_MAC = process.platform === "darwin";
@@ -352,7 +352,7 @@ function createWindow(saved, extra = false) {
   w.webContents.on("before-input-event", (_e, input) => {
     if (input.type !== "keyDown") return;
     const e = { key: input.key, code: input.code, ctrlKey: input.control, altKey: input.alt, shiftKey: input.shift, metaKey: input.meta };
-    w.webContents.setIgnoreMenuShortcuts(fullScreenProgram && (readKeyList(settings.values["full-screen-keys"]).list || []).some((k) => pressed(e, k)));
+    w.webContents.setIgnoreMenuShortcuts(fullScreenProgram && fullScreenKeys(IS_MAC, settings.values["full-screen-keys"], settings.values.shortcuts).some((k) => pressed(e, k)));
   });
   w.on("close", (e) => {
     if (savedOnQuit || entry.leaving === "done") return;

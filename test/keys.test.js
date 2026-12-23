@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readShortcut, readShortcuts, shortcuts, pressed } = require("../src/shared/keys");
+const { readShortcut, readShortcuts, shortcuts, fullScreenKeys, pressed } = require("../src/shared/keys");
 const { check } = require("../src/shared/settings");
 const load = require("./bundle");
 const { score } = load("palette.js", { window: {}, document: {} });
@@ -14,6 +14,15 @@ test("shortcuts are read, checked and applied", () => {
   assert.match(check("shortcuts", "fly: Ctrl+X").error, /no command is called "fly"/);
   const now = shortcuts(false, "split-right: Ctrl+Shift+T");
   assert.deepEqual([now["split-right"], now["new-workspace"], now["split-down"]], ["Ctrl+Shift+T", null, "Ctrl+Shift+E"]);
+  // in whatever order the keys are written
+  const swapped = shortcuts(false, "split-right: Shift+Ctrl+P, split-down: Alt+Shift+Ctrl+T");
+  assert.deepEqual([swapped["command-palette"], swapped["reopen-closed"]], [null, null]);
+});
+
+test("F3 is a full-screen program's, unless Find Next has another key", () => {
+  assert.deepEqual(fullScreenKeys(false, "Ctrl+PageUp", null), ["Ctrl+PageUp", "F3", "Shift+F3"]);
+  assert.deepEqual(fullScreenKeys(false, null, "find-next: Ctrl+Alt+G, find-prev: none"), []);
+  assert.deepEqual(fullScreenKeys(true, null, null), []);
 });
 
 test("a keydown is matched to its shortcut", () => {
