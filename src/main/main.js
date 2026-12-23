@@ -380,7 +380,7 @@ function leave(entry) {
     if (isDropdown()) applyWindowStyle();
   }
   // only once its terminals have nobody watching them there
-  entry.closed = () => (data?.groups || []).some((g) => g.workspaces?.length) && tellWin(heir, "win:adopt", data.groups);
+  entry.closed = () => ((data?.groups || []).some((g) => g.workspaces?.length) || data?.archived?.length) && tellWin(heir, "win:adopt", data.groups || [], data.archived || []);
   w.destroy();
 }
 
@@ -771,7 +771,7 @@ function wireIpc() {
     }
     const from = wins.get(e.sender.id);
     const b = from?.w.getNormalBounds();
-    createWindow({ ...(from?.data || {}), windows: undefined, selected: 0, window: b && { ...b, x: b.x + 40, y: b.y + 40 }, groups: groups || [] }, true);
+    createWindow({ ...(from?.data || {}), windows: undefined, archived: undefined, selected: 0, window: b && { ...b, x: b.x + 40, y: b.y + 40 }, groups: groups || [] }, true);
   });
   // `maeve DIR` starts the app with --cwd=DIR: open a workspace there
   const openArg = process.argv.find((a) => a.startsWith("--cwd="));

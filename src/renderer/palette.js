@@ -62,6 +62,7 @@ export class Palette {
     if (this.root !== root) return;
     const [saved, tmux] = await Promise.all([api.layouts(ws?.focused?.cwd()), api.tmuxSessions(ws?.ssh || null)]);
     if (this.root !== root) return;
+    items.push(...[...(app.archived || [])].reverse().map((a) => ({ name: `Open archived: ${a.name}`, hint: new Date(a.t).toLocaleDateString(), go: () => app.unarchive(a) })));
     const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
     items.push(
       ...saved.map((l) => ({ name: `Open layout: ${l.name}`, hint: l.from === "yours" ? "layout" : l.from, go: () => app.openLayout(l.name, { ssh: ws?.ssh }).catch((e) => app.notify(ws.focused, "", e.message)) })),

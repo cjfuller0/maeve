@@ -191,7 +191,7 @@ class App {
       this.refreshSoon();
     });
     window.addEventListener("online", () => api.remoteRetry());
-    api.onAdopt((groups) => this.adopt(groups));
+    api.onAdopt((groups, archived) => this.adopt(groups, archived));
     api.onRequest(async (n, msg) => {
       api.reply(n, await answer(this, msg));
       this.refresh();
@@ -249,6 +249,7 @@ class App {
       sidebar_width: this.sidebarWidth,
       sidebar_visible: !document.body.classList.contains("no-sidebar"),
       font_scale: this.fontScale,
+      ...(this.archived?.length ? { archived: this.archived } : {}),
       theme: { bg: this.theme.vars["--bg"] }, // for the window, before the settings are read
       groups: this.groups.map((g) => ({ ...groupHead(g), workspaces: g.workspaces.map(savedWs) })),
     };
@@ -279,6 +280,7 @@ class App {
 
   restore(data) {
     this.setSidebarWidth(data?.sidebar_width || 250);
+    this.archived = data?.archived || [];
     if (!data || !(data.groups || []).some((g) => (g.workspaces || []).length)) return false;
     this.fontScale = Number(data.font_scale) || 1;
     this.toggleSidebar(data.sidebar_visible !== false);
@@ -326,7 +328,8 @@ class App {
 
   // ------------------------------------------------------------ windows
   /** Workspaces another window had. */
-  adopt(groups) {
+  adopt(groups, archived = []) {
+    this.archived = [...(this.archived || []), ...archived];
     const got = this.loadGroups(groups, true);
     for (const ws of got) this.mountWs(ws);
     if (got.length === 1) this.select(got[0]);
@@ -628,6 +631,7 @@ class App {
       ws.ssh ? { id: "back", label: "Bring Back to This Computer…" } : { id: "send", label: "Continue on a Server…" },
       ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
       { id: "read", label: "Mark Read" },
+      { id: "archive", label: "Archive" },
       { id: "close", label: "Close Workspace" },
     ];
     const id = await api.popupMenu(items);
@@ -635,6 +639,7 @@ class App {
     if (id === "rename") this.startRename({ ws });
     else if (id === "new") { this.select(ws); this.newWorkspace(); }
     else if (id === "child") this.newWorkspace({ parent: ws });
+    else if (id === "archive") return this.archive(ws);
     else if (id.startsWith("color:")) this.style(ws, { color: id.slice(6) });
     else if (id === "about") {
       const text = await ask({ title: "Description", text: `For ${ws.displayName()}, shown in the sidebar`, value: ws.about, input: true, empty: true, ok: "Save" });
@@ -748,6 +753,13 @@ class App {
       pane.el.classList.remove("unread");
     }
     for (const n of this.notes) if (n.pane === pane) n.read = true;
+    this.refresh();
+  }
+
+  toggleUnread(p) {
+    if (p.unreadAt) return this.markRead(p);
+    p.unreadAt = Date.now();
+    p.el.classList.add("unread");
     this.refresh();
   }
 
@@ -966,6 +978,8 @@ class App {
       "open-files": () => this.openFiles(),
       "find-in-files": () => this.openFiles({ find: true }),
       "save-layout": () => this.saveLayout(),
+      "toggle-unread": () => p && this.toggleUnread(p),
+      "archive-workspace": () => this.cur && this.archive(this.cur),
       "mark-all-read": () => this.allWs().forEach((w) => w.panes.forEach((x) => this.markRead(x))),
       "browser-address": () => p?.kind === "browser" && p.$url.focus(),
       "browser-back": () => p?.kind === "browser" && p.view.goBack(),
@@ -999,6 +1013,8 @@ class App {
       "clear": () => p?.term?.clear(),
       "open-browser": () => this.openBrowser(),
       "find": () => p && this.openFind(p),
+      "find-next": () => p?.search && (this.lastFind ? p.search.findNext(this.lastFind) : this.openFind(p)),
+      "find-prev": () => p?.search && (this.lastFind ? p.search.findPrevious(this.lastFind) : this.openFind(p)),
       "font-bigger": () => scale(this.fontScale + 0.1),
       "font-smaller": () => scale(this.fontScale - 0.1),
       "font-reset": () => scale(1),
@@ -1273,6 +1289,29 @@ class App {
 
   /** The pane closed last, back where it was if its workspace is still there. Its program
    * is gone, but an agent's conversation goes on. */
+  /** Put a workspace away: its programs end, its layout and agents' conversations stay. */
+  async archive(ws) {
+    const busy = ws.panes.filter((p) => p.term && p.fg && !p.vendors.length).map((p) => p.fg);
+    if (ws.panes.some((p) => p.dirty)) return this.notify(ws.focused, "", "Save the file open in it first");
+    if (busy.length && !await ask({ title: `Archive ${ws.displayName()}?`, text: `This ends what runs in it: ${busy.join(", ")}`, ok: "Archive" })) return;
+    const { children, ...data } = savedWs(ws);
+    this.archived = [...(this.archived || []), { t: Date.now(), name: ws.displayName(), group: groupHead(ws.group), data }].slice(-100);
+    if (this.allWs().length === 1) this.newWorkspace({ root: true }); // or the window would close
+    await ws.close(true);
+    this.save();
+  }
+
+  async unarchive(a) {
+    this.archived = this.archived.filter((x) => x !== a);
+    const walk = async (n) => {
+      if (n?.tabs) for (const t of n.tabs) await walk(t.layout);
+      else if (n?.split) { await walk(n.a); await walk(n.b); }
+      else if (n && !a.data.ssh) n.run = (n.claude || n.codex ? await api.resumeCommand(n) : n.resume) || undefined;
+    };
+    await walk(a.data.layout);
+    this.adopt([{ ...a.group, collapsed: false, workspaces: [a.data] }]);
+  }
+
   async reopen() {
     const c = this.closed?.pop();
     if (!c) return;
@@ -1369,7 +1408,7 @@ class App {
       if (e.key === "Escape") close();
       else if (e.key === "Enter") go(e.shiftKey);
     });
-    input.addEventListener("input", () => go(false));
+    input.addEventListener("input", () => { if (!page) this.lastFind = input.value; go(false); });
     const bar = el("div.find", input,
       el("button.tool", { title: "Previous", on: { click: () => go(true) } }, "↑"),
       el("button.tool", { title: "Next", on: { click: () => go(false) } }, "↓"),

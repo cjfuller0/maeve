@@ -114,6 +114,31 @@ export class Pane {
       if (kind === "notify") app.notify(this, title || "", body.join(";") || title || "");
       return true;
     });
+    // OSC 99 (kitty): key=value pairs, then text; in parts, by id, until one without d=0
+    const parts = new Map();
+    this.term.parser.registerOscHandler(99, (data) => {
+      const at = data.indexOf(";");
+      if (at < 0) return true;
+      const meta = Object.fromEntries(data.slice(0, at).split(":").filter(Boolean).map((kv) => [kv.slice(0, 1), kv.slice(2)]));
+      const id = meta.i || "";
+      const n = parts.get(id) || { title: "", body: "" };
+      const what = meta.p || "title";
+      if (!Object.hasOwn(n, what)) return true; // buttons, icons, closing: not here
+      let text = data.slice(at + 1);
+      try {
+        if (meta.e === "1") text = new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
+      } catch {
+        return true;
+      }
+      n[what] = (n[what] + text).slice(0, 2000);
+      if (meta.d === "0") {
+        if (parts.size < 20 || parts.has(id)) parts.set(id, n);
+        return true;
+      }
+      parts.delete(id);
+      if (n.title || n.body) app.notify(this, n.body ? n.title : "", n.body || n.title);
+      return true;
+    });
     this.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       // the app's shortcuts: Cmd on macOS, Ctrl+Shift on Linux

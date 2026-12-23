@@ -27,6 +27,8 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   ssh from a phone.
 - **Git worktrees**: a workspace on a branch in a folder of its own, in one step.
   Closing it offers to remove the folder once everything in it is committed.
+- **Archive** a workspace: its programs end, and it comes back from the command palette with its
+  layout and agents' conversations.
 - **Layouts**: save an arrangement of panes and what runs in them, for you or for a project.
 - **Command palette**, with your own commands and each project's.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
@@ -207,7 +209,7 @@ with `--settings` for hooks (status, questions, notifications, which conversatio
 and a status line that passes on plan limits, then runs your own. Your `~/.claude` is not
 changed. Start Maeve with `MAEVE_CLAUDE_HOOKS=0` to go without; there is then no status from hooks.
 
-Terminal escape sequences work too: OSC 9;4 progress, OSC 9 and OSC 777 notifications.
+Terminal escape sequences work too: OSC 9;4 progress, OSC 9, OSC 99 and OSC 777 notifications.
 
 ## Settings
 

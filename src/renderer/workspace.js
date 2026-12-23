@@ -435,11 +435,11 @@ export class Workspace {
     return this._parentOf(target, n.b, n, "b");
   }
 
-  async close() {
+  async close(keepFolder = false) {
     const dirs = [...new Set(this.panes.filter((p) => p.term).map((p) => p.cwd()))];
     for (const p of [...this.panes]) p.hangup();
     // a worktree nobody else is in, with nothing unsaved: its folder has done its job
-    if (dirs.length !== 1 || !this.app.settings["tidy-worktrees"]) return;
+    if (keepFolder || dirs.length !== 1 || !this.app.settings["tidy-worktrees"]) return;
     const [dir] = dirs;
     const r = await window.maeve.isWorktree(dir, this.ssh);
     if (!r.ok?.clean || this.app.allWs().some((ws) => ws !== this && ws.ssh === this.ssh && ws.panes.some((p) => `${p.cwd()}/`.startsWith(`${dir}/`)))) return;
