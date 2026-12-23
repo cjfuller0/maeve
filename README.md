@@ -60,9 +60,6 @@ A terminal for running many coding agents side by side, on macOS and Linux.
   the first click asks (or set `jira-url`). Nothing is sent to Jira. Right-click one that is wrong.
 - **Your look**: a theme or icon for one workspace, see-through windows, the colours of statuses
   and dividers, and *Only the Terminals* to hide everything else.
-- **Holidays**: decorations for Halloween, Thanksgiving, Christmas, New Year, Valentine's Day and
-  Easter, each around its date. The button at the top of the sidebar, there while they are up, turns them
-  off or picks another; so does the `holiday` setting.
 - **Failing tests**, in amber, before CI finds out: when tests that you or an agent ran on this
   computer fail, the workspace says so until they pass. A CI failure, in red, goes before it.
   It knows npm, node, pytest, jest, vitest, cargo, go and most others (`show-tests`).
