@@ -68,7 +68,7 @@ test("agents without hooks have a status; muting; own editor, folder, tabs, pane
   await win.waitForFunction(() => window.__maeve.cur.tabs.length === 2);
   const missing = await app.evaluate(({ Menu }) => {
     const all = (m) => m.items.flatMap((i) => (i.submenu ? all(i.submenu) : [i]));
-    return all(Menu.getApplicationMenu()).filter((i) => i.accelerator === "Ctrl+Shift+Alt+U").length;
+    return all(Menu.getApplicationMenu()).filter((i) => i.accelerator === (process.platform === "darwin" ? "Cmd+Alt+U" : "Ctrl+Shift+Alt+U")).length;
   });
   assert.equal(missing, 1);
 

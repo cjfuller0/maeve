@@ -14,6 +14,7 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **SSH workspaces**: terminals on a server keep running when the connection drops, and catch
   up when it returns. Pages open there see the server's `localhost`, and dropped or pasted
   pictures are copied over. The server only needs Python 3; nothing is installed.
+  (On a server that runs macOS, terminals work, but not its folder, ports, git info and load.)
   Agent status, review, files, worktrees and git info work there too, and *Continue on a
   Server…* / *Bring Back* move a repository with its uncommitted work.
 - **Browser pane** beside the terminals: click a listening port to open it. Agents can read

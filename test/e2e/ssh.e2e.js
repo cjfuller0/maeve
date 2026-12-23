@@ -66,7 +66,9 @@ test("an ssh workspace: asks, runs, survives drops and quits, localhost and file
 
     // it is over there: ssh's own variables, a folder and what runs in it
     await type(win, `cd ${s.there} && echo "conn:\${SSH_CONNECTION%% *} surf:$MAEVE_SURFACE; $(command -v maeve claude | wc -l)"\r`);
-    await waitForText(win, new RegExp(`conn:127\\.0\\.0\\.1 surf:${pane}; 2`));
+    await waitForText(win, new RegExp(`conn:127\\.0\\.0\\.1 surf:${pane}; +2`));
+    // the rest of what is known of a server comes from its /proc
+    if (process.platform === "darwin") return await app.close();
     fs.writeFileSync(path.join(s.there, "index.html"), "<title>Served</title>from the server");
     await type(win, "python3 -m http.server --bind 127.0.0.1 0\r");
     const port = +(await waitForText(win, /port (\d+)/)).match(/port (\d+)/)[1];
