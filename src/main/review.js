@@ -7,10 +7,14 @@ const path = require("path");
 const MAX = 6 << 20;
 
 const LONG = 300_000; // hooks and the network take their time
+const limit = (args) => (/^(commit|push|pull|worktree)$/.test(args.find((a) => a[0] !== "-")) ? LONG : 20_000);
+
+// new files: how many to show, the largest one, and all of them together
+const FRESH = 300, BIG = 400_000, ALL = 3 << 20;
 
 /** The same for a server, by its Host (remote.js). */
 const overThere = (host) => async (cwd, ...args) => {
-  const r = await host.exec(["git", "-c", "core.quotepath=off", ...args], { cwd });
+  const r = await host.exec(["git", "-c", "core.quotepath=off", ...args], { cwd, limit: limit(args) / 1000 });
   if (r.code) throw new Error(r.code === 127 ? "git is not installed there, or the folder is gone" : r.err.trim().replace(/^fatal: /, "") || `git failed (${r.code})`);
   return r.out;
 };
@@ -19,7 +23,7 @@ const overThere = (host) => async (cwd, ...args) => {
 function here(cwd, ...args) {
   return new Promise((resolve, reject) => {
     // no optional locks: an agent's own git commands must not find the index locked
-    execFile("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: MAX, timeout: /^(commit|push|pull)$/.test(args.find((a) => a[0] !== "-")) ? LONG : 20_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
+    execFile("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: MAX, timeout: limit(args), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
       (e, out, err) => {
         if (!e) return resolve(out);
         if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return reject(new Error("The changes are too large to show"));
@@ -38,20 +42,69 @@ async function forkPoint(root, git) {
   return null;
 }
 
+let seen = new Map(); // path -> {stamp, text}: the pane looks every 2 s, and most files stay the same
+
 /** An untracked file as git would show it once added. */
-function asNew(root, file) {
+async function asNew(root, file, now) {
   try {
     const f = path.join(root, file);
-    const st = fs.lstatSync(f);
+    const st = await fs.promises.lstat(f);
     if (!st.isFile()) return "";
-    const head = `diff --git a/${file} b/${file}\nnew file mode 100644\n`;
-    const text = st.size > 400_000 ? null : fs.readFileSync(f);
-    if (!text || text.includes(0)) return st.size ? `${head}Binary files /dev/null and b/${file} differ\n` : head;
-    const lines = text.toString("utf8").replace(/\n$/, "").split("\n");
-    return `${head}--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n`;
+    const stamp = `${st.mtimeMs} ${st.ctimeMs} ${st.size}`;
+    const had = seen.get(f);
+    const text = had?.stamp === stamp ? had.text : await newText(f, file, st);
+    now.set(f, { stamp, text });
+    return text;
   } catch {
     return "";
   }
+}
+
+async function newText(f, file, st) {
+  const head = `diff --git a/${file} b/${file}\nnew file mode 100644\n`;
+  const text = st.size > BIG ? null : await fs.promises.readFile(f);
+  if (!text?.length || text.includes(0)) return st.size ? `${head}Binary files /dev/null and b/${file} differ\n` : head;
+  const lines = text.toString("utf8").replace(/\n$/, "").split("\n");
+  return `${head}--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n`;
+}
+
+/** The new files' diffs, as many as fit: {text, shown}. */
+async function allNew(root, files) {
+  const now = new Map();
+  let text = "", shown = 0;
+  for (const f of files) {
+    const one = await asNew(root, f, now);
+    if (text.length + one.length > ALL) break;
+    text += one;
+    shown++;
+  }
+  seen = now;
+  return { text, shown };
+}
+
+// The same on a server. git says 1 when files differ, so the loop ends with its own code;
+// how many were shown is the last line of what it says.
+const ALL_NEW = `n=0 all=0
+for f; do
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    s=$(wc -c < "$f") || s=0
+    if [ "$s" -gt ${BIG} ]; then
+      printf 'diff --git a/%s b/%s\\nnew file mode 100644\\nBinary files /dev/null and b/%s differ\\n' "$f" "$f" "$f"
+      n=$((n + 1)); continue
+    fi
+    all=$((all + s))
+    [ "$all" -gt ${ALL} ] && break
+  fi
+  git -c core.quotepath=off diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$f"
+  n=$((n + 1))
+done
+echo "$n" >&2
+exit 0`;
+
+async function allNewThere(host, root, files) {
+  const r = await host.exec(["sh", "-c", ALL_NEW, "sh", ...files], { cwd: root });
+  if (r.code) throw new Error(r.err === "too much output" ? "The changes are too large to show" : r.err.trim() || "the new files can't be read");
+  return { text: r.out, shown: +r.err.trim().split("\n").pop() || 0 };
 }
 
 /** The branch, and how far it and its upstream are apart, as of the last fetch or push. */
@@ -116,11 +169,9 @@ async function changes(dir, since, there = null) {
   const text = await git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", against, "--");
   const at = await branch(root, git);
   const fresh = (await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean);
-  if (there && fresh.length) {
-    const { out } = await there.exec(["sh", "-c", 'for f; do git -c core.quotepath=off diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$f"; done', "sh", ...fresh.slice(0, 300)], { cwd: root });
-    return { root, at, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + out };
-  }
-  return { root, at, against: fork?.name || null, more: Math.max(0, fresh.length - 300), text: text + fresh.slice(0, 300).map((f) => asNew(root, f)).join("") };
+  const some = fresh.slice(0, FRESH);
+  const added = !some.length ? { text: "", shown: 0 } : there ? await allNewThere(there, root, some) : await allNew(root, some);
+  return { root, at, against: fork?.name || null, more: fresh.length - added.shown, text: text + added.text };
 }
 
 /** A folder with branch checked out, next to the repository; made if there is none. */

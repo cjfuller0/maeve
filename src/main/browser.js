@@ -61,7 +61,7 @@ function guard(win, own = () => ({}), signIn = async () => null) {
     wc.on("login", (e, details, info, done) => {
       if (info.isProxy) return;
       e.preventDefault();
-      signIn({ cmd: "login", host: `${info.host}${[80, 443].includes(info.port) ? "" : `:${info.port}`}`, realm: info.realm, safe: /^https:/i.test(details.url) || /^(localhost|127\.|\[?::1)/.test(info.host) })
+      signIn({ cmd: "login", host: `${info.host}${[80, 443].includes(info.port) ? "" : `:${info.port}`}`, realm: info.realm, safe: /^https:/i.test(details.url) || /^((.+\.)?localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(info.host) })
         .then((r) => (r?.ok?.password == null ? done() : done(r.ok.user, r.ok.password)));
     });
     wc.on("before-input-event", (e, input) => {
@@ -361,6 +361,7 @@ const OPS = {
     return file;
   },
   async cdp(wc, _st, [method, params]) {
+    if (/cookies$/i.test(method || "") && /\.get/i.test(method)) throw new Error("cookies' values stay in the browser (their names: maeve browser cookies)");
     let p = {};
     try {
       p = params ? JSON.parse(params) : {};
@@ -379,11 +380,13 @@ async function holdDialogs(wc, st) {
   const how = st.answer;
   const { result } = await cdp(wc, "Runtime.evaluate", {
     expression: `((how) => {
-      const own = { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
+      // what an action that never ended left there isn't the page's own
+      const own = window.alert.own || { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
       const said = [];
       window.alert = (t) => void said.push("alert: " + t);
       window.confirm = (t) => (said.push("confirm: " + t), how.accept);
       window.prompt = (t, d) => (said.push("prompt: " + t), how.accept ? how.promptText || String(d ?? "") : null);
+      window.alert.own = own;
       return { end: () => (Object.assign(window, own), said) };
     })(${JSON.stringify(how)})`,
   });
@@ -405,14 +408,25 @@ async function drive(id, op, args = [], timeout = 30) {
   if (!Object.hasOwn(OPS, op)) throw new Error(`unknown browser command "${op}" (try: ${Object.keys(OPS).join(", ")})`);
   let timer;
   const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error("the page didn't answer in time")), timeout * 1000 + 1000)));
+  late.catch(() => {});
+  const run = () => Promise.race([OPS[op](wc, st, args.map(String), Date.now() + timeout * 1000), late]);
+  let over = () => {};
   try {
-    const done = ACTS.has(op) ? await holdDialogs(wc, st) : null;
+    if (!ACTS.has(op)) return await run();
+    // one action at a time in a page: each puts back the dialogs that it found
+    const before = st.turn;
+    st.turn = Promise.all([before, new Promise((r) => (over = r))]);
+    await Promise.race([before, late]);
+    const held = holdDialogs(wc, st);
     try {
-      return await Promise.race([OPS[op](wc, st, args.map(String), Date.now() + timeout * 1000), late]);
+      await Promise.race([held, late]);
+      return await run();
     } finally {
-      await done?.();
+      // a page that is stuck doesn't answer this either
+      await Promise.race([held.then((done) => done()), late]).catch(() => {});
     }
   } finally {
+    over();
     clearTimeout(timer);
   }
 }

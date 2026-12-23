@@ -63,6 +63,18 @@ test("the browser's hints, sizes, certificates and sign-in", { timeout: 60_000 }
     await key("Enter");
     await title("In");
 
+    // what agents do: cookies stay in, actions wait for each other, a stuck page is an error
+    const drive = (op, args, t) => win.evaluate(([op, args, t]) => window.__maeve.cur.panes.find((p) => p.kind === "browser").drive(op, args, t), [op, args, t]);
+    for (const m of ["Network.getAllCookies", "Network.getCookies", "Storage.getCookies"]) assert.match((await drive("cdp", [m])).error, /stay in the browser/);
+    assert.match((await drive("cdp", ["Runtime.evaluate", '{"expression":"1+1"}'])).ok, /2/);
+    await Promise.all([drive("eval", ["new Promise((r) => setTimeout(r, 300))"]), drive("eval", ["confirm('sure?')"]), drive("hover", ["body"])]);
+    assert.equal(await inside("/native code/.test(window.confirm + window.alert + window.prompt)"), true);
+    const t0 = Date.now();
+    assert.match((await drive("eval", ["const end = Date.now() + 6000; while (Date.now() < end);"], 1)).error, /in time/);
+    assert.ok(Date.now() - t0 < 4500);
+    assert.equal((await drive("eval", ["1 + 1"], 15)).ok, "2");
+    assert.equal(await inside("/native code/.test(window.confirm + window.alert + window.prompt)"), true);
+
     await win.evaluate((u) => void window.__maeve.cur.panes.find((p) => p.kind === "browser").go(u), `https://localhost:${safe.address().port}/`);
     await win.click(".br-fail >> text=Open it anyway");
     await title("Links");

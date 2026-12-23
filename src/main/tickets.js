@@ -126,6 +126,7 @@ class TicketWatch {
     this.file = file;
     this.home = home;
     this.logs = new Map(); // conversation -> {offset, rest, tickets, tools}
+    this.uses = new Map(); // window -> the conversations in its panes
     let known = {};
     try {
       known = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -184,8 +185,8 @@ class TicketWatch {
   }
 
   /** panes: [{id, claude, codex: file, branch, screen: text of one whose log isn't here}].
-   * Resolves to {id: [{key, url, title}]}. */
-  async look(panes, site = null) {
+   * who: the window they are in. Resolves to {id: [{key, url, title}]}. */
+  async look(panes, site = null, who = null) {
     if (readSite(site)) this.known.site = readSite(site);
     const out = {};
     const used = new Set();
@@ -214,9 +215,22 @@ class TicketWatch {
       }
       out[p.id] = tickets.list(p.branch);
     }
-    for (const k of this.logs.keys()) if (!used.has(k)) this.logs.delete(k);
+    this.uses.set(who, used);
+    this.tidy();
     await this.save();
     return out;
+  }
+
+  /** A window is gone. */
+  forget(who) {
+    this.uses.delete(who);
+    this.tidy();
+  }
+
+  /** Let go of what no window has any more. */
+  tidy() {
+    const used = [...this.uses.values()];
+    for (const k of this.logs.keys()) if (!used.some((u) => u.has(k))) this.logs.delete(k);
   }
 
   async save() {

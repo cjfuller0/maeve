@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync } = require("child_process");
+const { execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -107,4 +107,48 @@ test("source control: some files, history, push and pull, discard", async () => 
   assert.deepEqual([one.message, parseDiff(one.text).map((f) => f.path)], ["third", ["a"]]);
   await assert.rejects(shown(dir, "--output=x"), /no such commit/);
   fs.rmSync(path.join(dir, ".."), { recursive: true });
+});
+
+// a server, by way of this computer
+const there = (seen = []) => ({ home: "/home/there", exec: (argv, { cwd, limit } = {}) => new Promise((resolve) => {
+  seen.push({ argv, limit });
+  execFile(argv[0], argv.slice(1), { cwd, maxBuffer: 64 << 20 }, (e, out, err) => resolve(out.length > 8 << 20 ? { code: 1, out: "", err: "too much output" } : { code: e?.code || 0, out, err }));
+}) });
+
+test("new files: empty and large ones, and no more than fit, here and on a server", async () => {
+  const { dir, git, write } = repo();
+  write("a", "x\n"); git("add", "."); git("commit", "-qm", "1");
+  write("empty", "");
+  write("large.log", "x\n".repeat(5 << 20));
+  write("small 1", "one\ntwo\n");
+  for (const host of [null, there()]) {
+    const r = await changes(dir, "commit", host);
+    assert.deepEqual(parseDiff(r.text).map((f) => [f.path, f.added, f.binary]), [["empty", 0, false], ["large.log", 0, true], ["small 1", 2, false]], host ? "there" : "here");
+    assert.equal(r.more, 0);
+  }
+  write("small 1", "one\ntwo\nthree\n");
+  assert.equal(parseDiff((await changes(dir)).text)[2].added, 3, "one that changed is read again");
+  for (let i = 10; i < 24; i++) write(`w${i}`, `${"y".repeat(99)}\n`.repeat(3900));
+  for (const host of [null, there()]) {
+    const r = await changes(dir, "commit", host);
+    const n = parseDiff(r.text).length;
+    assert.ok(n > 5 && n < 17 && n + r.more === 17, `${n} and ${r.more} more`);
+  }
+});
+
+test("hooks and the network get as long on a server as here", async () => {
+  const { dir, git, write } = repo();
+  git("config", "user.name", "t"); git("config", "user.email", "t@t"); git("config", "commit.gpgsign", "false");
+  write("a", "x\n");
+  const seen = [];
+  await commit(dir, "1", false, there(seen));
+  assert.equal(seen.find((x) => x.argv.includes("commit")).limit, 300);
+  assert.equal(seen.find((x) => x.argv.includes("rev-parse")).limit, 20);
+});
+
+test("a path in a terminal on a server is from the home there", async () => {
+  const { locate } = require("../src/main/files");
+  const host = { home: "/home/there", exec: async (argv) => ({ code: 0, out: argv.includes("/home/there/a.js") || argv.some((a) => /\/home\/there\/a\.js/.test(a)) ? "1.0.5\n" : "", err: "" }) };
+  assert.equal(await locate("/x", "~/a.js", host), "/home/there/a.js");
+  assert.equal(await locate("~", "a.js", host), "/home/there/a.js");
 });
