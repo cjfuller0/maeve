@@ -497,6 +497,7 @@ class App {
     lst.splice(at, 1, ...ws.children);
     ws.children = [];
     ws.el.remove();
+    if (ws.group.closing && !ws.group.workspaces.length) this.groups = this.groups.filter((g) => g !== ws.group);
     const rest = this.allWs();
     if (!rest.length) {
       if (!moving) api.closeWindow(); // the last shell exited: quit, like closing the window
@@ -754,6 +755,7 @@ class App {
       { id: "up", label: "Move Group Up" },
       { id: "down", label: "Move Group Down" },
       { id: "ungroup", label: "Ungroup (Keep Workspaces)" },
+      { id: "close", label: "Close Group" },
     ];
     const id = await api.popupMenu(items);
     if (!id) return;
@@ -766,6 +768,7 @@ class App {
     else if (id === "up") this.moveGroup(g, -1);
     else if (id === "down") this.moveGroup(g, 1);
     else if (id === "ungroup") this.deleteGroup(g);
+    else if (id === "close") return this.closeGroup(g);
     this.refresh();
     this.saveSoon();
   }
@@ -1465,6 +1468,40 @@ class App {
     if (this.allWs().includes(ws)) ws.close();
   }
 
+  /** Close a group with every workspace in it. It asks whatever confirm-close says: that is
+   * about one workspace, and this can be many. */
+  async closeGroup(g) {
+    this.hidePreview();
+    if (this.closing === g || g.closing) return;
+    let all = flatTree(g.workspaces);
+    const unsaved = all.flatMap((ws) => ws.panes).find((p) => p.dirty);
+    if (unsaved) return this.notify(unsaved, "", "Save the file open in it first");
+    if (all.length) {
+      const busy = all.flatMap((ws) => ws.panes).filter((p) => p.vendors.length && paneState(p) !== "idle").length;
+      this.closing = g;
+      const go = await ask({
+        title: `Close ${g.name}?`,
+        text: `This closes ${all.length === 1 ? "1 workspace" : `${all.length} workspaces`}. Anything running in ${all.length === 1 ? "it" : "them"} will be stopped${busy ? `, and ${busy === 1 ? "1 agent is" : `${busy} agents are`} in the middle of something` : ""}.`,
+        ok: "Close Group",
+      });
+      this.closing = null;
+      if (!go || !this.groups.includes(g)) return;
+      const now = flatTree(g.workspaces);
+      all = all.filter((ws) => now.includes(ws)); // some may have closed or moved meanwhile
+    }
+    if (!g.workspaces.length) return this.deleteGroup(g);
+    g.closing = true; // it goes with its last workspace
+    const order = this.allWs();
+    const others = order.filter((ws) => !all.includes(ws));
+    if (!others.length) this.newWorkspace({ root: true }); // or the window would close
+    else if (all.includes(this.cur)) {
+      const at = order.indexOf(this.cur);
+      this.select(others.find((ws) => order.indexOf(ws) > at) || others.at(-1));
+    }
+    // the last one first: reopening them then gives the same order
+    for (const ws of all.reverse()) ws.close();
+  }
+
   /** What changed in the repository, beside its terminals. */
   reviewChanges(ws = this.cur) {
     if (!ws) return;
@@ -1845,6 +1882,8 @@ class App {
         },
         dblclick: () => this.startRename({ group: g }),
         contextmenu: (e) => { e.preventDefault(); this.groupMenu(g); },
+        mousedown: (e) => { if (e.button === 1) e.preventDefault(); }, // no autoscroll
+        auxclick: (e) => { if (e.button === 1 && !editing) this.closeGroup(g); },
         dragover: (e) => { if (this.dragWs) { e.preventDefault(); row.classList.add("drop-into"); } },
         dragleave: () => row.classList.remove("drop-into"),
         drop: (e) => { e.preventDefault(); if (this.dragWs) this.placeWs(this.dragWs, { group: g }); },
@@ -1854,7 +1893,11 @@ class App {
     el("span.grp-dot", { style: { color: GROUP_COLORS[g.color] }, text: "●" }),
     editing ? this.renameInput(g.name) : el("span.grp-name", { text: g.name.toUpperCase() }),
     unread ? el("span.grp-badge", { text: `● ${unread}` }) : null,
-    el("span.grp-count", { text: String(all.length) }));
+    el("span.grp-count", { text: String(all.length) }),
+    editing ? null : el("button.grp-close", {
+      text: "✕", title: "Close group and its workspaces (or middle-click it)", "aria-label": `Close group ${g.name}`, tabindex: "-1",
+      on: { click: (e) => { e.stopPropagation(); this.closeGroup(g); }, dblclick: (e) => e.stopPropagation() },
+    }));
     if (g.collapsed) {
       // agent statuses across the group, e.g. "2 Running" "1 Waiting"
       const counts = new Map();
