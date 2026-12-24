@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "description": "A terminal for running many coding agents side by side",
   "main": "src/main/main.js",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build:renderer": "esbuild src/renderer/app.js --bundle --format=iife --outfile=dist/renderer.js --loader:.css=css --sourcemap && esbuild src/renderer/diagrams.js --bundle --minify --format=iife --outfile=dist/diagrams.js --log-level=warning",
@@ -24,13 +24,15 @@
       "icons/**/*",
       "!dist/*.map",
       "package.json",
-      "THIRD-PARTY-NOTICES.md"
+      "THIRD-PARTY-NOTICES.md",
+      "LICENSE"
     ],
     "asarUnpack": [
       "src/cli/**",
       "src/shared/**",
       "node_modules/node-pty/**",
-      "icons/maeve.png"
+      "icons/maeve.png",
+      "LICENSE"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
