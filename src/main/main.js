@@ -3,7 +3,7 @@
 // The renderer owns the layout and sidebar state.
 "use strict";
 const { execFile, spawn } = require("child_process");
-const { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, globalShortcut, nativeTheme, shell: eshell, screen } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, globalShortcut, nativeTheme, shell: eshell, screen } = require("electron");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
@@ -31,6 +31,7 @@ const land = require("./land");
 const { Opinions } = require("./opinion");
 const { Phone } = require("./phone");
 const { Allowed } = require("./setup");
+const doctor = require("../shared/doctor");
 const files = require("./files");
 const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
@@ -77,20 +78,7 @@ function resolveShell() {
   return IS_MAC ? "/bin/zsh" : "/bin/bash";
 }
 
-function which(name) {
-  // an app started from the desktop often has a shorter PATH than the user's shell
-  const own = [".local/bin", ".bun/bin", ".npm-global/bin", ".claude/local"].map((d) => path.join(HOME, d));
-  for (const d of [...(process.env.PATH || "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...own]) {
-    const p = path.join(d, name);
-    try {
-      fs.accessSync(p, fs.constants.X_OK);
-      return p;
-    } catch {
-      /* next */
-    }
-  }
-  return null;
-}
+const which = (name) => doctor.find(name);
 
 // ---------------------------------------------------------------- state
 let win = null; // the main window: the one that drops down, and is there first
@@ -813,6 +801,7 @@ function wireIpc() {
   ipcMain.handle("env", (e) => ({
     themes: themesIn(path.join(path.dirname(SETTINGS_FILE), "themes")),
     platform: process.platform, home: HOME, font: process.env.MAEVE_FONT || null, cwd: process.cwd(),
+    welcome: !started && e.sender === win?.webContents && process.env.MAEVE_WELCOME !== "0",
     openCwd: !started && e.sender === win?.webContents && openCwd && fs.existsSync(openCwd) ? openCwd : null,
   }));
   ipcMain.on("pty:spawn", (e, opts) => {
@@ -980,6 +969,18 @@ function wireIpc() {
     return out;
   });
   ipcMain.handle("land:merge", outcome((dir, seen, host) => land.land(String(dir), { head: String(seen.head), baseHead: String(seen.baseHead) }, host ? remotes.host(host) : null)));
+  ipcMain.handle("doctor", () => doctor.examine());
+  ipcMain.handle("folder:choose", async (e) => {
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: "Your project", properties: ["openDirectory", "createDirectory"], defaultPath: HOME });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  // a project, from anywhere in it; worktrees need a commit
+  ipcMain.handle("folder:look", (_e, dir) => new Promise((resolve) => {
+    execFile("git", ["rev-parse", "--verify", "-q", "HEAD", "--show-toplevel"], { cwd: String(dir), timeout: 5000 }, (err, out) => {
+      const top = err ? null : out.split("\n").find((l) => l.startsWith("/"));
+      resolve({ dir: top && top !== HOME ? top : String(dir), repo: !!top && top !== HOME });
+    });
+  }));
   ipcMain.handle("phone", async (_e, what) => {
     if (what === "renew") phone.renew();
     await setPhone();

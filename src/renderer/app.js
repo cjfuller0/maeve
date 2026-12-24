@@ -25,6 +25,7 @@ import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
 import { Palette } from "./palette.js";
 import { phoneDialog } from "./phone.js";
+import { welcome } from "./welcome.js";
 import { SearchPanel } from "./search.js";
 import { copyMode } from "./copymode.js";
 import { AlertsPanel, reply } from "./alerts.js";
@@ -112,6 +113,7 @@ class App {
     if (!this.restore(saved)) {
       const start = this.env.openCwd || (this.env.cwd && this.env.cwd !== "/" ? this.env.cwd : this.env.home);
       this.newWorkspace({ cwd: start });
+      if (this.env.welcome) welcome(this, start);
     } else if (this.env.openCwd) {
       this.newWorkspace({ cwd: this.env.openCwd, group: this.groups[0], root: true });
     }
@@ -1175,6 +1177,7 @@ class App {
       "command-palette": () => this.palette.open(),
       "review-changes": () => this.reviewChanges(),
       phone: () => phoneDialog(this),
+      welcome: () => welcome(this, ws && !ws.ssh ? ws.focused.cwd() : this.env.home),
       "ready-to-land": () => this.readyToLand(),
       "second-opinion": () => ws && this.secondOpinion(ws, { show: true }).catch(() => {}), // it says so itself
       notes: () => this.openNotes(),

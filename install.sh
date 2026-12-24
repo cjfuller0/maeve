@@ -28,7 +28,6 @@ case "$(uname -m)" in
   x86_64 | amd64) arch=x64 ;;
   *) die "unsupported CPU $(uname -m)" ;;
 esac
-if [ "$os" = linux ] && [ "$arch" != x64 ]; then die "Linux builds are x86_64 only for now"; fi
 if [ "$os" = mac ]; then asset="Maeve-mac-$arch.zip"; else asset="Maeve-linux-$arch.tar.gz"; fi
 
 tmp=$(mktemp -d)
@@ -120,7 +119,7 @@ start() {
   else (cd "$HOME" && nohup "$APP_BIN" $SANDBOX ${1:+"--cwd=$1"} >/dev/null 2>&1 &); fi
 }
 case "${1:-}" in
-  notify|new|split|list|send|key|read|wait|tab|open|completion|resume|events|attach|workspace|note|ready|opinion|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|theme|themes|config|settings|claude-hook|claude-statusline|opencode-hook)
+  notify|new|split|list|send|key|read|wait|tab|open|completion|resume|events|attach|workspace|note|ready|opinion|layout|zoom|swap|move|resize|toggle|worktree|ssh|askpass|browser|focus|close|rename|set-status|clear-status|set-progress|clear-progress|theme|themes|config|settings|doctor|claude-hook|claude-statusline|opencode-hook)
     cli "$@"; exit $? ;;
   help|-h|--help)
     [ -n "${2:-}" ] || { sed -n '3,7p' "$0" | sed 's/^#//'; echo; }

@@ -10,6 +10,7 @@ const { spawn } = require("child_process");
 const settings = require("../shared/settings");
 const settingsFile = require("../shared/settings-file");
 const ghostty = require("../shared/ghostty");
+const doctor = require("../shared/doctor");
 
 const USAGE = `usage:
 
@@ -57,6 +58,7 @@ Browser
   maeve help browser                    reading and driving it
 
 Settings
+  maeve doctor [--json]                 which agents and tools are ready here, and what to do if not
   maeve config                          where the settings file is, and what you changed
   maeve config edit | list | path | keys | import-ghostty
   maeve config get KEY | set KEY VALUE | reset KEY
@@ -453,6 +455,12 @@ async function main(argv) {
   }
 
   switch (cmd) {
+    case "doctor": {
+      const all = await doctor.examine();
+      console.log(rest.includes("--json") ? JSON.stringify(all, null, 2) : doctor.report(all));
+      if (all.some((x) => x.state === "bad")) process.exitCode = 1;
+      return;
+    }
     case "notify": {
       const a = parse(rest, ["title"]);
       needSurface();
