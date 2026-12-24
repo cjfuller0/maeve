@@ -143,7 +143,9 @@ attaches them to a GitHub release, where `install.sh` finds them.
 | Text size | ⌘= ⌘- ⌘0 | Ctrl+Shift+= - 0 |
 
 Closing a workspace asks first. *Don't show this again* turns that off, and so does
-`confirm-close = never`; `working` asks only while an agent there is busy.
+`confirm-close = never`; `working` asks only while an agent there is busy. A group closes with
+all its workspaces from the ✕ on its header (or a middle-click); that always asks first, and
+says how many would close.
 
 Change any of them with the `shortcuts` setting, e.g. `shortcuts = split-right: Ctrl+Alt+S, find: none`;
 `maeve config keys` lists the names. `workspace-keys` and `tab-keys` choose what goes with 1–9. `global-shortcut` shows or hides Maeve from any app; on

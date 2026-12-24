@@ -92,7 +92,7 @@ body.side-flat .grp-wrap { display: flex; align-items: center; }
 
 .ws-list { flex: 1; overflow-y: auto; padding: 2px 6px 8px; min-height: 0; }
 .grp-row {
-  display: flex; align-items: center; gap: 6px; padding: 12px 6px 6px;
+  position: relative; display: flex; align-items: center; gap: 6px; padding: 12px 6px 6px;
   font-size: 11px; letter-spacing: 0.06em; color: var(--muted);
 }
 .ungroup-zone {
@@ -106,6 +106,10 @@ body.side-flat .grp-wrap { display: flex; align-items: center; }
 .grp-name { flex: 1; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grp-badge { color: var(--ring); font-weight: 700; }
 .grp-count { opacity: 0.6; }
+.grp-close { position: absolute; right: 1px; bottom: 3px; width: 19px; height: 19px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: 11px; line-height: 1; cursor: pointer; visibility: hidden; }
+.grp-row:hover .grp-close { visibility: visible; }
+.grp-row:hover .grp-count:not(:last-child) { visibility: hidden; }
+.grp-close:hover { background: var(--red); color: var(--bg); }
 .grp-agg { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 0 6px 4px 28px; font-size: 11px; font-weight: 600; }
 
 /* each workspace is a card of its own: a faint fill, a hairline edge, a gap between */
