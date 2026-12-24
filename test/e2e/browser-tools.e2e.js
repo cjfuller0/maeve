@@ -83,6 +83,8 @@ test("the browser's hints, sizes, certificates and sign-in", { timeout: 60_000 }
     await win.evaluate((u) => void window.__maeve.cur.panes.find((p) => p.kind === "browser").go(u), `https://localhost:${safe.address().port}/`);
     await win.click(".br-fail >> text=Open it anyway");
     await title("Links");
+    // still loading, its end would be taken for the next page's
+    await until(() => !window.__maeve.cur.panes.find((p) => p.kind === "browser").view.isLoading());
     // a trusted page with many files, over and over: this used to crash all of Maeve
     await win.evaluate(async (u) => {
       const { view } = window.__maeve.cur.panes.find((p) => p.kind === "browser");
