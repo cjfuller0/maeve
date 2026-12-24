@@ -998,6 +998,7 @@ function wireIpc() {
   ipcMain.handle("git:changes", outcome((dir, since, host) => review.changes(String(dir), since, host ? remotes.host(host) : null)));
   ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null, settings.values["setup-worktrees"])));
   const allowed = new Allowed(path.join(app.getPath("userData"), "worktree-setup.json"));
+  ipcMain.handle("ci:failures", outcome((url, sha) => ci.failures(String(url), String(sha))));
   ipcMain.handle("git:setup", outcome((dir, host) => review.setupOf(String(dir), allowed, host ? remotes.host(host) : null)));
   ipcMain.handle("git:allow-setup", outcome((key, offered, run) => allowed.set(String(key), { run: String(offered.run), script: offered.script == null ? null : String(offered.script) }, String(run))));
   ipcMain.handle("git:commit", outcome((dir, message, push, host, only) => review.commit(String(dir), String(message), !!push, host ? remotes.host(host) : null, Array.isArray(only) ? only.map(String) : null)));
