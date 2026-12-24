@@ -254,7 +254,7 @@ function onMessage(msg) {
   if (!msg || typeof msg !== "object") return;
   if (msg.cmd === "toggle") return toggleWindow();
   if (msg.cmd === "agent-limits") {
-    usage.setLimits(String(msg.vendor || "claude"), msg.rate_limits);
+    usage.setLimits(String(msg.vendor || "claude"), msg.rate_limits, undefined, String(msg.surface || ""));
     sendUsage();
     return;
   }

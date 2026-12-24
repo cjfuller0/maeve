@@ -151,3 +151,27 @@ test("claude's limits are back after a restart only while they must still be rig
   now += 6 * MIN;
   assert.deepEqual(on.summary().vendors.claude.limits.windows.map((w) => w.label), ["7d"]);
 });
+
+test("an idle Claude's old limits don't replace another's newer ones", () => {
+  let now = NOW;
+  const us = new Usage({ home: home().h, now: () => now });
+  const send = (from, pct, resets = 100) => { now += 1000; us.setLimits("claude", { seven_day: { used_percentage: pct, resets_at: NOW / 1000 + resets * 3600 } }, undefined, from); };
+  const seen = () => us.summary().vendors.claude.limits;
+  send("idle", 49);
+  send("busy", 50);
+  const { t } = seen();
+  send("idle", 49);
+  assert.deepEqual([seen().windows[0].pct, seen().t], [50, t], "old, and not as of now");
+  send("another", 48);
+  assert.equal(seen().windows[0].pct, 50);
+  send("busy", 50);
+  assert.equal(seen().t, now, "the same again is as of now");
+  send("idle", 51);
+  assert.equal(seen().windows[0].pct, 51);
+  send("busy", 3);
+  assert.equal(seen().windows[0].pct, 3, "new from that terminal: the limits were lifted");
+  send("busy", 1, 268);
+  assert.equal(seen().windows[0].pct, 1, "a new week");
+  send("idle", 51);
+  assert.equal(seen().windows[0].pct, 1, "last week's");
+});

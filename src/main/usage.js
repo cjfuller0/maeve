@@ -34,6 +34,7 @@ class Usage {
     this.home = home;
     this.file = file;
     this.saving = null;
+    this.sent = new Map(); // "vendor terminal" -> the limits it sent last
     this.now = now;
     this.files = new Map(); // path -> {offset, size, codexTotal}
     this.events = { claude: [], codex: [] }; // [{t, tokens, session}]
@@ -174,11 +175,28 @@ class Usage {
   }
 
   /** Claude Code statusline JSON (rate_limits), forwarded by `maeve claude-statusline`. */
-  setLimits(vendor, rateLimits, t = this.now()) {
+  setLimits(vendor, rateLimits, t = this.now(), from = "") {
     const windows = parseRateLimits(rateLimits);
-    if (!windows.length) return;
+    if (!windows.length || this._old(vendor, windows, from)) return;
     this.limits[vendor] = { t, windows };
     if (vendor === "claude" && this.file) this.saving = Promise.resolve(this.saving).then(() => this._save());
+  }
+
+  /** Each Claude sends the limits of its own last answer, again and again: one that was idle
+   * must not put its old ones over another's. Use only goes up until a window starts again,
+   * so lower ones are old, unless they are new from that terminal (limits can be lifted). */
+  _old(vendor, windows, from) {
+    const key = `${vendor} ${from}`;
+    const now = JSON.stringify(windows);
+    const before = this.sent.get(key);
+    this.sent.set(key, now);
+    if (before !== undefined && before !== now) return false;
+    return windows.some((w) => {
+      const had = this.limits[vendor]?.windows.find((x) => x.label === w.label);
+      if (!had?.resetsAt || !w.resetsAt) return false;
+      const later = w.resetsAt - had.resetsAt;
+      return Math.abs(later) < HOUR / 6 ? w.pct < had.pct : later < 0;
+    });
   }
 
   /** Whose limits they are, without saying who; null if that can't be told. */
