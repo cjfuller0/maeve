@@ -26,6 +26,11 @@ test("the browser's hints, sizes, certificates and sign-in", { timeout: 60_000 }
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyFile, "-out", crt, "-days", "2", "-subj", "/CN=localhost"], { stdio: "ignore" });
   const answer = (req, res) => {
     if (req.url === "/secret" && req.headers.authorization !== `Basic ${Buffer.from("me:pw").toString("base64")}`) return res.writeHead(401, { "www-authenticate": 'Basic realm="Den"' }).end("no");
+    if (req.url.startsWith("/many")) {
+      // each file on a connection of its own, so each has its certificate looked at
+      res.writeHead(200, { "content-type": req.url === "/many" ? "text/html" : "text/css", connection: "close", "cache-control": "no-store" });
+      return res.end(req.url === "/many" ? `<title>Many</title>${Array.from({ length: 40 }, (_, i) => `<link rel="stylesheet" href="/many${i}.css">`).join("")}` : "a{}");
+    }
     res.setHeader("content-type", "text/html");
     res.end(req.url === "/secret" ? "<title>In</title>" : PAGE);
   };
@@ -78,6 +83,12 @@ test("the browser's hints, sizes, certificates and sign-in", { timeout: 60_000 }
     await win.evaluate((u) => void window.__maeve.cur.panes.find((p) => p.kind === "browser").go(u), `https://localhost:${safe.address().port}/`);
     await win.click(".br-fail >> text=Open it anyway");
     await title("Links");
+    // a trusted page with many files, over and over: this used to crash all of Maeve
+    await win.evaluate(async (u) => {
+      const { view } = window.__maeve.cur.panes.find((p) => p.kind === "browser");
+      for (let i = 0; i < 60; i++) await view.loadURL(u);
+    }, `https://localhost:${safe.address().port}/many`);
+    await title("Many");
     assert.deepEqual(errors, []);
   } finally {
     plain.close();

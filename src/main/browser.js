@@ -55,7 +55,9 @@ function guard(win, own = () => ({}), signIn = async () => null) {
       const { host } = new URL(url);
       e.preventDefault();
       const ok = trusted.has(`${host} ${cert.fingerprint}`);
-      done(ok);
+      // not from inside the event: Electron 45 then reads freed memory and takes Maeve down,
+      // with a trusted page's many files soon enough
+      setImmediate(done, ok);
       if (!ok && !win.isDestroyed()) win.webContents.send("browser:cert", wc.id, { host, error, fingerprint: cert.fingerprint, issuer: cert.issuerName, subject: cert.subjectName });
     });
     wc.on("login", (e, details, info, done) => {
