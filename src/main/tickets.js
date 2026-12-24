@@ -162,7 +162,8 @@ class TicketWatch {
       const { size } = await fd.stat();
       if (size < st.offset) Object.assign(st, { offset: 0, rest: Buffer.alloc(0) });
       while (st.offset < size) {
-        if (st.offset === HEAD && size - st.offset > TAIL) Object.assign(st, { offset: size - TAIL, rest: Buffer.alloc(0) });
+        // what failed before the part left out may have been put right in it
+        if (st.offset === HEAD && size - st.offset > TAIL) Object.assign(st, { offset: size - TAIL, rest: Buffer.alloc(0), tests: new Map(), runs: new TestRuns() });
         const { bytesRead, buffer } = await fd.read(Buffer.alloc(Math.min(HEAD, size - st.offset)), 0, Math.min(HEAD, size - st.offset), st.offset);
         if (!bytesRead) break;
         st.offset += bytesRead;

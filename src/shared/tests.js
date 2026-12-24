@@ -21,7 +21,7 @@ const NOT = /\s(?:--version|--help|-h|--list(?:Tests)?|--collect-only|--co|--no-
 
 // how many failed, as the usual tools sum it up; each with a line for none as well
 const SUMS = [
-  /^\s*(?:#|ℹ)\s+fail\s+(\d+)\s*$/gm, // node
+  /(?:^|\s)(?:#|ℹ)\s+fail\s+(\d+)(?=\s|$)/gm, // node; agents often put its lines on one
   /^\s*Tests:?\s+(?:.*?\b(\d+)\s+failed\b)?.*\b(?:passed|failed|total)\b.*$/gm, // jest, vitest
   /^=*\s*(?:(\d+)\s+failed\b)?.*?\b(?:\d+\s+(?:passed|failed|errors?))\b.*\bin\s+[\d.:]+\s*m?s?.*$/gm, // pytest
   /^test result: \w+\.\s+\d+\s+passed;\s+(\d+)\s+failed/gm, // cargo
