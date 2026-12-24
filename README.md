@@ -22,6 +22,14 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Review pane**: what changed in the repository, live. Click a line to comment, and send
   the comments to the agent. Commit all or some of the files, discard changes, pull, push and
   look through the history.
+- **Ready to Land**: every branch your agents work on, whichever vendor's, in one list: which
+  can go into main now, what is in the way of the others (conflicts, failing tests or CI, work
+  that isn't committed), which two don't go together, and in what order. Land one with a click,
+  or ask its agent to sort it out. Maeve merges on this computer only and never pushes.
+- **Second opinion**: another vendor's agent reviews what one made (Codex checks Claude, and the
+  other way round), without being able to change anything. Send its answer back with a click.
+- **On your phone**: a web page with your agents, to answer their questions and tell them what to
+  do next, over Tailscale or your local network. Off until you turn it on (*Use from Your Phone…*).
 - **Files pane**: the project's files, an editor, and search in all of them. Ctrl/Cmd+click a
   path in a terminal to open it at the line, here or in your own editor (`open-files-in`).
   Markdown shows as a page, with Mermaid diagrams; pictures, films and PDFs open too.
@@ -40,7 +48,9 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Drop files** on a terminal to type their paths; coding agents attach them.
 - **Agent status** in the sidebar: Claude Code shows *Running / Needs input / Ready*
   through hooks Maeve adds automatically; any tool can set its own with `maeve set-status`.
-  Codex, OpenCode, Gemini, Cursor, Copilot and others have one too, from their log or screen.
+  OpenCode's comes from a plugin Maeve passes it, once OpenCode has its plugin package (it
+  installs that itself with your first plugin). Codex, Gemini, Cursor, Copilot and others have
+  one too, from their log or screen.
   Each agent's vendor logo shows next to its workspace.
 - **Answer from the notifications panel**: it shows what an agent asks, with the choices, and
   takes your reply without leaving the workspace you are in.
@@ -167,6 +177,8 @@ maeve toggle                              show or hide Maeve
 maeve open FILE[:LINE]                    in the files pane
 maeve attach [PANE]                       use a terminal from here; Ctrl+] leaves it
 maeve read PANE --last [--json]           what its last command printed
+maeve ready [--json]                      every branch agents work on, and what is in its way
+maeve opinion [PANE] [--with codex|claude|own]   another agent's review of what this one made
 maeve note [PANE] [TEXT]                  the workspace's notes: read, or add a line
 maeve zoom | swap | resize | move         arrange panes; so does maeve layout tiled | main-vertical | ...
 maeve workspace [PANE] [--name N] [--color C] [--about TEXT] [--theme T] [--icon I] [--pin] ...
@@ -229,7 +241,20 @@ with `--settings` for hooks (status, questions, notifications, which conversatio
 and a status line that passes on plan limits, then runs your own. Your `~/.claude` is not
 changed. Start Maeve with `MAEVE_CLAUDE_HOOKS=0` to go without; there is then no status from hooks.
 
+OpenCode gets its plugin the same way, through its environment (`MAEVE_AGENT_HOOKS=0` to go without).
+
 Terminal escape sequences work too: OSC 9;4 progress, OSC 9, OSC 99 and OSC 777 notifications.
+
+### On your phone
+
+*Use from Your Phone…* in the command palette shows a QR code. The page lists the agents, what
+they ask and what they show; it can answer them and give a waiting one its next prompt. Plain
+shells aren't shown and can't be typed in. It works while Maeve is open, and doesn't send
+notifications to the phone.
+
+Whoever has the link can tell your agents what to do, so treat it like a password; *New Link* ends
+the old one. Over Tailscale it is encrypted. On the local network it is **not**: someone else on
+that network could read along and take the link over.
 
 ## Settings
 

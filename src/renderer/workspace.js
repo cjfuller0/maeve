@@ -5,6 +5,7 @@ import { Pane } from "./pane.js";
 import { BrowserPane } from "./browser.js";
 import { ReviewPane } from "./review.js";
 import { NotesPane } from "./notes.js";
+import { LandPane } from "./land.js";
 import { FilesPane } from "./files.js";
 import { ask } from "./dialog.js";
 import { el, newId, basename, resolveColor, GROUP_COLORS } from "./util.js";
@@ -192,7 +193,7 @@ export class Workspace {
       this._mountSplit(n);
       return n;
     }
-    const p = node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.notes ? new NotesPane(this, { id: node.id }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser, size: node.size }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, resume: node?.resume, asleep: node?.asleep, status: node?.status }, this.app);
+    const p = node?.land ? new LandPane(this, { id: node.id }, this.app) : node?.files ? new FilesPane(this, { id: node.id, dir: node.files, file: node.file }, this.app) : node?.notes ? new NotesPane(this, { id: node.id }, this.app) : node?.review ? new ReviewPane(this, { id: node.id, dir: node.review }, this.app) : node?.browser ? new BrowserPane(this, { id: node.id, url: node.browser, size: node.size }, this.app) : new Pane(this, { id: node?.id, cwd: node?.cwd, run: node?.run || run, claude: node?.claude, name: node?.name, resume: node?.resume, asleep: node?.asleep, status: node?.status }, this.app);
     this.panes.push(p);
     return { pane: p };
   }
@@ -275,11 +276,11 @@ export class Workspace {
     return n;
   }
 
-  split(dir, { from, cwd, run, url, review, files, notes, focus = true } = {}) {
+  split(dir, { from, cwd, run, url, review, since, files, notes, land, focus = true } = {}) {
     const p = from || this.focused || this.panes[this.panes.length - 1];
     const found = this._find(p);
     if (!found) return;
-    const fresh = files ? new FilesPane(this, files, this.app) : notes ? new NotesPane(this, {}, this.app) : review ? new ReviewPane(this, { dir: review }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
+    const fresh = land ? new LandPane(this, {}, this.app) : files ? new FilesPane(this, files, this.app) : notes ? new NotesPane(this, {}, this.app) : review ? new ReviewPane(this, { dir: review, since }, this.app) : url ? new BrowserPane(this, { url }, this.app) : new Pane(this, { cwd: cwd || p.cwd(), run }, this.app);
     this.panes.push(fresh);
     this.app.registerPane(fresh);
     this._insert(p, { pane: fresh }, dir);

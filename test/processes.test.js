@@ -83,7 +83,7 @@ test("the installed launcher passes on every command the CLI has", () => {
   const commands = [...main.matchAll(/^ {4}case "([a-z-]+)":/gm)].map((m) => m[1]);
   const launcher = fs.readFileSync(path.join(__dirname, "..", "install.sh"), "utf8").match(/^ {2}(notify\|[a-z|-]+)\)/m)[1].split("|");
   assert.ok(commands.length > 10);
-  assert.deepEqual([...commands, "claude-hook", "claude-statusline"].filter((c) => !/^(--?)?h(elp)?$/.test(c) && !launcher.includes(c)), []); // it has a help of its own
+  assert.deepEqual([...commands, "claude-hook", "claude-statusline", "opencode-hook"].filter((c) => !/^(--?)?h(elp)?$/.test(c) && !launcher.includes(c)), []); // it has a help of its own
 });
 
 test("bash starts with the user's own files, then Maeve's commands first on PATH", () => {

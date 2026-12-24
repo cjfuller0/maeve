@@ -41,6 +41,9 @@ Agents and other terminals (PANE: an id, or a workspace's name)
                                         until TEXT appears (--now: or is there), or it closes
   maeve attach [PANE]                   use a terminal from here, e.g. over ssh; Ctrl+] leaves it
   maeve resume set COMMAND... | clear   what this terminal runs when it is back after a reboot
+  maeve ready [--json]                  each branch worked on here: can it be merged, and what is in its way
+  maeve opinion [PANE] [--with codex|claude|own]
+                                        another vendor's agent reviews the changes there; prints what it says
   maeve events                          what happens, as JSON lines (notifications, status, panes)
 
 What the sidebar shows
@@ -372,6 +375,23 @@ function claudeMessages(ev, surface) {
   }
 }
 
+/** Map what OpenCode's plugin says (src/main/agent-hooks.js) to sidebar messages. */
+function openCodeMessages(ev, surface) {
+  // "other": an agent without a colour of its own in the usage chart. The status goes when its owner does
+  const status = (value, color, icon) => ({ cmd: "set-status", surface, key: "other", value, color, icon, priority: 100, owner: "opencode" });
+  const note = (body, finished) => ({ cmd: "notify", surface, title: "OpenCode", body, ...(finished ? { finished } : {}) });
+  switch (ev.event) {
+    case "working":
+      return [status("Running", "green", "spinner")];
+    case "asks":
+      return [status("Needs input", "orange", "!"), note(firstWords(ev.text) || "Needs an answer")];
+    case "done":
+      return [status("Ready", "blue"), note(firstWords(ev.text) || "Finished, ready for more", true)];
+    default:
+      return [];
+  }
+}
+
 /** The user's own statusline command from ~/.claude/settings.json, if any. */
 function userStatusLine() {
   for (const f of ["settings.local.json", "settings.json"]) {
@@ -417,6 +437,18 @@ async function main(argv) {
       p.stdin.end(input);
       await new Promise((r) => p.on("close", r));
     }
+    return;
+  }
+
+  if (cmd === "opencode-hook") {
+    let ev = {};
+    try {
+      ev = JSON.parse(await readStdin());
+    } catch {
+      /* empty */
+    }
+    const msgs = surface ? openCodeMessages(ev, surface) : [];
+    if (msgs.length) await send(msgs).catch((e) => keepForLater(msgs, null, e));
     return;
   }
 
@@ -474,6 +506,18 @@ async function main(argv) {
       const rows = panes.map((p) => [p.focused ? "*" : p.pane === surface ? "." : " ", p.pane, p.state, p.agent || p.command || "-", p.workspace, p.cwd.replace(os.homedir(), "~")]);
       const wide = rows[0].map((_, i) => Math.min(30, Math.max(...rows.map((r) => r[i].length))));
       return console.log(rows.map((r) => r.map((x, i) => (i === r.length - 1 ? x : x.slice(0, 30).padEnd(wide[i]))).join("  ")).join("\n"));
+    }
+    case "ready": {
+      const all = await ask({ cmd });
+      if (rest.includes("--json")) return console.log(JSON.stringify(all, null, 2));
+      if (!all.length) return console.log("No branches are worked on in Maeve.");
+      const wide = Math.min(40, Math.max(...all.map((b) => b.branch.length)));
+      return console.log(all.map((b) => `${b.state.padEnd(11)}  ${b.branch.padEnd(wide)}  ${b.why}${b.clashes.map((c) => `; clashes with ${c.branch} in ${c.files.join(", ")}`).join("")}`).join("\n"));
+    }
+    case "opinion": {
+      const a = parse(rest, ["with"]);
+      if (!a._[0]) needSurface();
+      return console.log((await ask({ cmd, pane: a._[0] || surface, with: a.with })).text);
     }
     case "send": {
       const [pane, ...words] = rest;
@@ -729,4 +773,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { claudeMessages, firstWords, parse, defaultSocket, themeNames, checkTheme };
+module.exports = { claudeMessages, openCodeMessages, firstWords, parse, defaultSocket, themeNames, checkTheme };

@@ -89,12 +89,20 @@ const SETTINGS = [
 
   { key: "tidy-worktrees", type: "bool", default: true, label: "Offer to remove worktrees", help: "When you close a worktree's workspace and everything in it is committed" },
 
+  { section: "Review" },
+  { key: "review-with", type: "choice", options: ["codex", "claude", "own"], default: null, label: "Second opinion from", help: "Who reviews an agent's changes when you ask. auto: another vendor than the one that made them. own: your command below" },
+  { key: "review-command", type: "text", default: null, label: "Your own reviewer", help: "A command that reads a prompt with the changes on its standard input, and prints its review, e.g. ollama run qwen3-coder", when: { "review-with": "own" } },
+
   { section: "Notifications" },
   { key: "desktop-notifications", type: "bool", default: true, label: "Desktop notifications", help: "When an agent needs you and Maeve isn't focused" },
   { key: "notify-when-finished", type: "bool", default: true, label: "When an agent finishes", help: "Off: only when one needs you" },
   { key: "notification-sound", type: "bool", default: true, label: "Sound", help: "Play the system's sound with them" },
   { key: "sound-file", type: "text", default: null, label: "Your own sound", help: "Instead of the system's, e.g. ~/ping.ogg", when: { "notification-sound": true } },
   { key: "notify-on-bell", type: "bool", default: true, label: "Terminal bell", help: "Treat the bell as a notification" },
+
+  { section: "Phone" },
+  { key: "phone", type: "choice", options: ["off", "tailscale", "network"], default: "off", label: "Use from your phone", help: "A web page to answer agents from; its link: Use from Your Phone, in the command palette. network: the local one, without encryption" },
+  { key: "phone-port", type: "number", default: 7483, min: 1024, max: 65535, step: 1, whole: true, label: "Port", help: "Where the page is", when: { phone: ["tailscale", "network"] } },
 
   { section: "System monitor" },
   { key: "show-system", type: "bool", default: true, label: "System monitor", help: "Show CPU and memory above the usage panel" },

@@ -1,7 +1,8 @@
 // The review pane: what changed in the repository, as it changes. A click on a line writes
 // a comment; the comments go to the agent in the workspace as one prompt.
 import { el, newId, basename, ago } from "./util.js";
-import { parseDiff, reviewMessage } from "../shared/diff.js";
+import { parseDiff, reviewMessage, opinionMessage } from "../shared/diff.js";
+import { paneState } from "./control.js";
 import { reply } from "./alerts.js";
 import { ask } from "./dialog.js";
 
@@ -9,9 +10,9 @@ const api = window.maeve;
 const MANY = 1500; // lines; a larger file starts folded
 
 export class ReviewPane {
-  constructor(ws, { id, dir }, app) {
+  constructor(ws, { id, dir, since = "commit" }, app) {
     Object.assign(this, {
-      kind: "review", ws, app, id: /^[0-9a-f]{12}$/.test(id || "") ? id : newId(), dir, since: "commit",
+      kind: "review", ws, app, id: /^[0-9a-f]{12}$/.test(id || "") ? id : newId(), dir, since,
       status: {}, procs: [], vendors: [], unreadAt: 0, title: "Changes", url: "", osc: null, fg: null, asking: null, claude: null, lastOutput: 0,
     });
     this.comments = new Map(); // key -> {path, line, code, gone, text}
@@ -24,12 +25,16 @@ export class ReviewPane {
     this.$push = el("button.set-btn", { hidden: true, on: { click: () => this.sync("push") } });
     this.$commit = el("button.set-btn", { text: "Commit…", on: { click: () => this.commit() } });
     this.$send = el("button.set-btn.dlg-ok", { on: { click: () => this.send() } });
+    this.$ask = el("button.set-btn", { text: "Second Opinion", title: "Have another vendor's agent review the changes", on: { click: () => app.secondOpinion(ws, { dir: this.root || this.dir }).catch(() => {}) } });
+    this.$opinion = el("div.rv-opinion", { hidden: true, role: "region", "aria-label": "Second opinion" });
+    this.$since.value = since;
     this.$body = el("div.rv-body", { tabindex: "0", role: "region", "aria-label": "Changes", on: { focusin: () => app.onPaneFocus(this) } });
     this.el = el("div.pane.browser.review",
-      el("div.br-bar", this.$since, this.$sum, this.$pull, this.$push, this.$commit, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
-      this.$body);
+      el("div.br-bar", this.$since, this.$sum, this.$pull, this.$push, this.$commit, this.$ask, this.$send, el("button.tool.br-btn", { text: "✕", title: "Close", "aria-label": "Close", on: { click: () => this.hangup() } })),
+      this.$opinion, this.$body);
     this.el.pane = this;
     this.drawSend();
+    this.drawOpinion();
   }
 
   attach() {
@@ -83,6 +88,7 @@ export class ReviewPane {
 
   look(since) {
     this.since = since;
+    if (!since.startsWith("@")) this.$since.value = since;
     this.last = null;
     this.$body.scrollTop = 0;
     this.load();
@@ -198,6 +204,30 @@ export class ReviewPane {
     await this.load();
     if (r.error) this.$sum.textContent = r.error;
     else this.$sum.textContent = r.ok.pushed ? "Committed and pushed" : "Committed";
+  }
+
+  /** What another vendor's agent said about the changes. */
+  drawOpinion() {
+    const op = this.ws.opinion;
+    this.$ask.hidden = op?.state === "running";
+    this.$opinion.hidden = !op;
+    if (!op) return this.$opinion.replaceChildren();
+    const btn = (text, fn, main) => el(`button.set-btn${main ? ".dlg-ok" : ""}`, { text, on: { click: fn } });
+    const to = op.author && this.app.panesById.has(op.author.id) ? op.author : this.agent();
+    const head = op.state === "running" ? `${op.name} is reviewing the changes. This can take a few minutes.` : op.state === "failed" ? `${op.name} couldn't review the changes: ${op.text}` : `${op.name}'s review`;
+    this.$opinion.replaceChildren(el("div.rv-ophead", op.state === "running" ? el("span.spinner") : null, el("b", { text: head }),
+      op.state === "done" && to ? btn(`Send to ${this.app.agentName(to)}`, () => this.sendOpinion(op, to), true) : null,
+      btn(op.state === "running" ? "Stop" : "Dismiss", () => this.app.stopOpinion(this.ws))), ...(op.state === "done" ? [el("pre.rv-optext", { tabindex: "0", text: op.text })] : []));
+  }
+
+  sendOpinion(op, p) {
+    if (p.asking || paneState(p) !== "idle") {
+      this.$sum.textContent = `${this.app.agentName(p)} is busy: send it when it is done`;
+      return;
+    }
+    reply(p, opinionMessage(op.name, op.text));
+    this.app.stopOpinion(this.ws);
+    this.app.focusPane(p);
   }
 
   agent() {

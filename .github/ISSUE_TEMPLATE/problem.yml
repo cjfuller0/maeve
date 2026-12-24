@@ -1,0 +1,19 @@
+name: Something doesn't work
+description: A bug, a crash, or an agent whose status is wrong
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Leave out anything private that was on your screen.
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: Your system, placeholder: "macOS 15 on Apple silicon, or Ubuntu 24.04 with GNOME" }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Maeve's version, placeholder: "v0.4.0" }
+  - type: input
+    id: agents
+    attributes: { label: Which agents, if it is about one, placeholder: "Claude Code 2.1, Codex 0.180" }
