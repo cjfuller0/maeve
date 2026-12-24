@@ -114,6 +114,7 @@
     "marked": "^18.4.4",
     "mermaid": "^13.0.0",
     "playwright-core": "^1.66.1",
+    "qrcode-generator": "^2.0.4",
     "simple-icons": "^16.41.0"
   },
   "allowScripts": {

@@ -29,6 +29,7 @@ const browser = require("./browser");
 const review = require("./review");
 const land = require("./land");
 const { Opinions } = require("./opinion");
+const { Phone } = require("./phone");
 const files = require("./files");
 const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
@@ -113,6 +114,8 @@ const usage = new Usage({ file: path.join(app.getPath("userData"), "limits.json"
 let runningVendors = new Set();
 let forceSlow = false; // a PR or CI lookup finished: refresh git info on the next tick
 const prs = new PRCache(which("gh"), () => (forceSlow = true));
+const phone = new Phone({ dir: app.getPath("userData"), ask: (msg) => request(msg) });
+const setPhone = () => phone.set(settings.values.phone, settings.values["phone-port"], ...(process.env.MAEVE_PHONE_ADDRESS && settings.values.phone !== "off" ? [process.env.MAEVE_PHONE_ADDRESS] : [])).catch((e) => console.error("maeve: phone:", e.message));
 const opinions = new Opinions((name) => which(name));
 const ci = new CICache(which("gh"), () => (forceSlow = true));
 let gitByPane = {};
@@ -699,6 +702,7 @@ function reloadSettings() {
   if (keysChanged) applyKeys();
   if (styleChanged) applyWindowStyle();
   forceSlow = true;
+  setPhone();
   send("settings:changed", settingsState());
   if (usageChanged) sendUsage();
 }
@@ -975,6 +979,11 @@ function wireIpc() {
     return out;
   });
   ipcMain.handle("land:merge", outcome((dir, seen, host) => land.land(String(dir), { head: String(seen.head), baseHead: String(seen.baseHead) }, host ? remotes.host(host) : null)));
+  ipcMain.handle("phone", async (_e, what) => {
+    if (what === "renew") phone.renew();
+    await setPhone();
+    return phone.status();
+  });
   ipcMain.handle("opinion:vendors", () => opinions.vendors());
   ipcMain.handle("opinion:ask", outcome(async (id, { vendor, dir, host, about }) => {
     const there = host ? remotes.host(host) : null;
@@ -1041,6 +1050,8 @@ if (RELAUNCHING) {
     for (const w of (settings.values["restore-session"] && saved?.windows) || []) createWindow(w, true);
     setInterval(() => tick().catch((e) => console.error("maeve: tick:", e.message)), 1000);
     setInterval(sendUsage, 30_000);
+    setPhone();
+    setInterval(setPhone, 20_000); // a network that was not there yet, or another address
     setInterval(() => sendSystem().catch((e) => console.error("maeve: system monitor:", e.message)), 2000);
     win.webContents.once("did-finish-load", () => setTimeout(sendUsage, 500));
   });
@@ -1053,6 +1064,7 @@ if (RELAUNCHING) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     opinions.stopAll();
+    phone.stop();
     remotes.close();
     try {
       fs.unlinkSync(SOCK);

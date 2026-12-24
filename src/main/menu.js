@@ -93,6 +93,7 @@ function buildMenu(run, settings) {
         item("Only the Terminals", "focus-mode"),
         item("Notifications", "notifications"),
         item("Themes…", "themes"),
+        item("Use from Your Phone…", "phone"),
         { type: "separator" },
         item("Bigger Text", "font-bigger"),
         item("Smaller Text", "font-smaller"),

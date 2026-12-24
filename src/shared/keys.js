@@ -17,6 +17,7 @@ const COMMANDS = {
   "split-down": ["Split Down", "Cmd+Shift+D", "Ctrl+Shift+E"],
   "open-browser": ["Open Browser", "Cmd+Shift+L", "Ctrl+Shift+L"],
   "ready-to-land": ["Ready to Land", "Cmd+Shift+Alt+L", "Ctrl+Shift+Alt+L"],
+  phone: ["Use from Your Phone…", null, null],
   "second-opinion": ["Second Opinion on the Changes", null, null],
   "review-changes": ["Review Changes", "Cmd+Shift+J", "Ctrl+Shift+J"],
   "open-files": ["Files", "Cmd+Shift+E", "Ctrl+Shift+Alt+E"],

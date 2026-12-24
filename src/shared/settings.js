@@ -100,6 +100,10 @@ const SETTINGS = [
   { key: "sound-file", type: "text", default: null, label: "Your own sound", help: "Instead of the system's, e.g. ~/ping.ogg", when: { "notification-sound": true } },
   { key: "notify-on-bell", type: "bool", default: true, label: "Terminal bell", help: "Treat the bell as a notification" },
 
+  { section: "Phone" },
+  { key: "phone", type: "choice", options: ["off", "tailscale", "network"], default: "off", label: "Use from your phone", help: "A web page to answer agents from; its link: Use from Your Phone, in the command palette. network: the local one, without encryption" },
+  { key: "phone-port", type: "number", default: 7483, min: 1024, max: 65535, step: 1, whole: true, label: "Port", help: "Where the page is", when: { phone: ["tailscale", "network"] } },
+
   { section: "System monitor" },
   { key: "show-system", type: "bool", default: true, label: "System monitor", help: "Show CPU and memory above the usage panel" },
   { key: "show-gpu", type: "choice", options: ["always", "auto", "never"], default: "always", label: "GPU", help: "auto: only while a local model is running, so not for Claude, Codex and the like" },

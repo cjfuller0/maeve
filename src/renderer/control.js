@@ -5,6 +5,7 @@
 import { ask } from "./dialog.js";
 import { toUrl } from "./browser.js";
 import { landing, plain } from "./land.js";
+import { choose, reply } from "./alerts.js";
 
 const QUIET_MS = 2000; // an agent between two steps isn't finished
 const START_MS = 4000; // how long something just sent may take to get going
@@ -54,9 +55,9 @@ export function findPane(app, ref) {
 const describe = (p) => ({
   pane: p.id, workspace: p.ws.displayName(), group: p.ws.group.name, cwd: p.cwd(), agent: p.vendors[0] || null, command: p.kind || p.fg || null,
   ...(p.kind === "browser" ? { url: p.url, title: p.title } : {}),
-  title: p.title || "", ws: p.ws.id, tab: p.ws.tabs.indexOf(p.ws.tabOf(p)), cols: p.term?.cols || 0, rows: p.term?.rows || 0,
+  title: p.title || "", name: p.ws.app.agentName(p), ws: p.ws.id, tab: p.ws.tabs.indexOf(p.ws.tabOf(p)), cols: p.term?.cols || 0, rows: p.term?.rows || 0,
   state: paneState(p), status: Object.values(p.status)[0]?.value || null,
-  question: p.asking && { text: p.asking.question?.text || p.asking.text, options: p.asking.question?.options.map((o) => o.label) || [] }, focused: p.ws.app.cur === p.ws && p.ws.focused === p,
+  question: p.asking && { text: p.asking.question?.text || p.asking.text, options: p.asking.question?.options.map((o) => o.label) || [], own: p.asking.question?.options.map((o) => o.own) || [], multi: !!p.asking.question?.multi }, focused: p.ws.app.cur === p.ws && p.ws.focused === p,
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -211,6 +212,32 @@ const COMMANDS = {
     if (m.name !== undefined) ws.name = m.name || null;
     app.style(ws, { color: m.color, about: m.about, pinned: m.pinned, muted: m.muted, theme: m.theme, icon: m.icon });
     if (m.group) app.placeWs(ws, { group: app.findGroup(m.group) });
+    return {};
+  },
+
+  /** Choose an answer to the question that was shown, if the agent still asks that one. */
+  async answer(app, m) {
+    const p = findPane(app, m.pane);
+    const q = p.asking?.question;
+    const labels = Array.isArray(m.question?.options) ? m.question.options : [];
+    if (!q || q.text !== m.question?.text || q.options.length !== labels.length || q.options.some((o, i) => o.label !== labels[i])) throw new Error("It moved on: that question is gone.");
+    const o = Number.isInteger(m.choice) && q.options[m.choice];
+    if (!o || o.own || q.multi) throw new Error("That one has to be answered on the computer.");
+    if (!await choose(p, q, m.choice)) throw new Error("It moved on before this was chosen. Nothing was confirmed.");
+    return {};
+  },
+
+  /** A prompt for an agent that is ready for one. Never for a shell. */
+  async prompt(app, m) {
+    const p = findPane(app, m.pane);
+    if (!p.vendors.length) throw new Error("No agent is running there any more.");
+    if (p.asking) throw new Error("It is waiting for an answer first.");
+    if (paneState(p) !== "idle") throw new Error("It is still working: wait until it is ready.");
+    // pasted: nothing in it may end the paste or press a key
+    const text = String(m.text || "").replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
+    if (!text) throw new Error("There is nothing to send.");
+    await reply(p, text);
+    app.markRead(p);
     return {};
   },
 

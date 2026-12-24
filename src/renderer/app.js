@@ -24,6 +24,7 @@ import { paneState } from "./control.js";
 import { pasteImage } from "./drop.js";
 import { Mini, miniHeight } from "./mini.js";
 import { Palette } from "./palette.js";
+import { phoneDialog } from "./phone.js";
 import { SearchPanel } from "./search.js";
 import { copyMode } from "./copymode.js";
 import { AlertsPanel } from "./alerts.js";
@@ -1169,6 +1170,7 @@ class App {
       "new-group": () => this.newGroup({ withWs: ws }),
       "command-palette": () => this.palette.open(),
       "review-changes": () => this.reviewChanges(),
+      phone: () => phoneDialog(this),
       "ready-to-land": () => this.readyToLand(),
       "second-opinion": () => ws && this.secondOpinion(ws, { show: true }).catch(() => {}), // it says so itself
       notes: () => this.openNotes(),

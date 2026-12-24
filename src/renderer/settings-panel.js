@@ -80,7 +80,7 @@ export class SettingsPanel {
       rows.push(el("div.set-problem", el("b", { text: "The settings file has mistakes; those lines are ignored:" }),
         problems.map((p) => el("div", { text: `${p.line ? `Line ${p.line}: ` : ""}${p.message}` }))));
     }
-    const shown = (s) => Object.entries(s.when || {}).every(([k, v]) => st.values[k] === v);
+    const shown = (s) => Object.entries(s.when || {}).every(([k, v]) => [].concat(v).includes(st.values[k]));
     for (const s of SETTINGS.filter(shown)) rows.push(s.section ? el("h2.set-section", { text: s.section }) : this.row(s, st.values[s.key]));
     this.$body.replaceChildren(...rows);
   }

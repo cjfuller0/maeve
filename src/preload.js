@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld("maeve", {
   event: (ev) => ipcRenderer.send("event", ev),
   landLook: (spots) => ipcRenderer.invoke("land:look", spots),
   land: (dir, seen, host) => ipcRenderer.invoke("land:merge", dir, seen, host),
+  phone: (what) => ipcRenderer.invoke("phone", what),
   reviewers: () => ipcRenderer.invoke("opinion:vendors"),
   opinion: (id, opts) => ipcRenderer.invoke("opinion:ask", id, opts),
   stopOpinion: (id) => ipcRenderer.send("opinion:stop", id),
