@@ -3,9 +3,9 @@
 **Run any mix of coding agents side by side, and know what is safe to merge.**
 A terminal for macOS and Linux, for Claude Code, Codex, OpenCode, Gemini and others.
 
-![Two agents start on branches of their own; one asks something and is answered; their work is merged](docs/demo.gif)
+![Two agents start on branches of their own; one asks something and is answered; a CI failure goes back to its agent; another vendor reviews the work; it is merged](docs/demo.gif)
 
-<sub>The real app; the agents in this recording are scripted.</sub>
+<sub>The real app; the agents, GitHub and usage figures in this recording are samples.</sub>
 
 - **See who needs you.** Every agent's status in one sidebar. Answer any of them without leaving what you are doing.
 - **They don't get in each other's way.** Each gets a branch and a folder of its own, with your `.env` files and packages.
