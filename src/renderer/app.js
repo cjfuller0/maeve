@@ -1175,6 +1175,7 @@ class App {
       "second-opinion": () => ws && this.secondOpinion(ws, { show: true }).catch(() => {}), // it says so itself
       notes: () => this.openNotes(),
       "new-worktree": () => this.newWorktree(),
+      "worktree-setup": () => ws && this.askSetup(ws.focused.cwd(), ws.ssh),
       "new-tab": () => ws?.newTab(),
       "next-tab": () => ws?.stepTab(1),
       "prev-tab": () => ws?.stepTab(-1),
@@ -1605,7 +1606,32 @@ class App {
     const ssh = opts.parent?.ssh || null;
     const r = await api.worktree(cwd, branch, ssh);
     if (r.error) throw new Error(r.error);
-    return { path: r.ok.path, ws: this.newWorkspace({ ...opts, cwd: r.ok.path, ssh, name: branch }) };
+    const ws = this.newWorkspace({ ...opts, cwd: r.ok.path, ssh, name: branch });
+    const { path, made, problem } = r.ok;
+    return { path, ws, problem, setup: made && this.settings["setup-worktrees"] ? await this.setUp(ws, path) : null };
+  }
+
+  /** Run a new worktree's setup in a tab of its own, which closes when that went well: the first
+   * one is free for the agent. Resolves to the command, if the user hasn't said yes or no to it. */
+  async setUp(ws, dir) {
+    const { ok } = await api.worktreeSetup(dir, ws.ssh);
+    if (!ok) return null; // no commit yet, say
+    if (ok.allowed === null) return ok.run || null;
+    if (!ok.allowed) return null;
+    const p = ws.newTab({ cwd: dir, focus: false, run: `sh -c '${ok.allowed.replace(/'/g, "'\\''")}' && exit || maeve notify --title "Worktree setup" "It failed: see the Setup tab"` });
+    ws.tabOf(p).name = "Setup";
+    ws.drawTabs();
+    return null;
+  }
+
+  /** Ask what sets up this project's worktrees, and keep the answer. */
+  async askSetup(dir, ssh) {
+    const r = await api.worktreeSetup(dir, ssh);
+    if (r.error) return void await ask({ title: "Worktree setup", text: r.error });
+    const { key, name, run, script, allowed } = r.ok;
+    const text = `Runs in every new worktree of ${name}, in a tab of its own. Leave it empty for nothing. It asks again if the project's own way changes.${script === null ? "" : `\n\n.maeve/setup:\n${script.length > 1500 ? `${script.slice(0, 1500)}\n… (${script.length - 1500} more characters: read the file first)` : script}`}`;
+    const answer = await ask({ title: "Worktree setup", text, input: true, empty: true, value: allowed ?? run, placeholder: "For example: npm ci", ok: "Allow" });
+    if (answer != null) await api.allowSetup(key, { run, script }, answer.trim());
   }
 
   async newWorktree() {
@@ -1616,7 +1642,13 @@ class App {
       const branch = await ask({ title: "New git worktree", text, input: true, placeholder: "Branch", ok: "Open" });
       if (!branch) return;
       try {
-        return await this.openWorktree(branch.trim(), ws.focused.cwd(), { parent: ws });
+        const made = await this.openWorktree(branch.trim(), ws.focused.cwd(), { parent: ws });
+        if (made.problem) this.notify(made.ws.focused, "Worktree setup", made.problem);
+        if (made.setup) {
+          await this.askSetup(made.path, ws.ssh);
+          await this.setUp(made.ws, made.path);
+        }
+        return made;
       } catch (e) {
         text = `That didn't work: ${e.message}`;
       }

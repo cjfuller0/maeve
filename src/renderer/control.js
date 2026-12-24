@@ -81,8 +81,8 @@ const COMMANDS = {
 
   async worktree(app, m) {
     const from = app.panesById.get(m.from)?.ws;
-    const { ws, path } = await app.openWorktree(m.branch, m.cwd, { parent: from || null, run: m.run, select: !m.background });
-    return { pane: ws.panes[0].id, path };
+    const { ws, path, problem, setup } = await app.openWorktree(m.branch, m.cwd, { parent: from || null, run: m.run, select: !m.background });
+    return { pane: ws.panes[0].id, path, problem, setup };
   },
 
   /** A tab in the workspace of a pane. */

@@ -40,7 +40,8 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Notes** for each workspace, which agents can add to with `maeve note`.
 - **Attach from anywhere**: `maeve attach` shows a terminal in another one, for example over
   ssh from a phone.
-- **Git worktrees**: a workspace on a branch in a folder of its own, in one step.
+- **Git worktrees**: a workspace on a branch in a folder of its own, in one step, with your
+  `.env` files and the packages installed ([more](#new-worktrees)).
   Closing it offers to remove the folder once everything in it is committed.
 - **Archive** a workspace: its programs end, and it comes back from the command palette with its
   layout and agents' conversations.
@@ -228,6 +229,18 @@ maeve browser screenshot page.png
 
 Lines of `Name = command` in `~/.config/maeve/commands`, or in a project's `.maeve/commands`,
 show in the command palette and run in a new tab.
+
+### New worktrees
+
+A new worktree gets the main checkout's `.env` and `.env.*` files, if git ignores them. To choose
+others, put a `.worktreeinclude` at the project's top, written like a `.gitignore`: what it names
+is copied instead, again only if git ignores it. Nothing is overwritten.
+
+Then a command runs in a *Setup* tab, which closes when it went well: the project's own
+`.maeve/setup` (a shell script, committed), or else what its lock file calls for, such as `npm ci`.
+Maeve asks before the first time, and again when the project changes it. The agent doesn't wait
+for it. To change your answer, use *Worktree Setup…* in the command palette; `setup-worktrees = false`
+turns it all off. `maeve worktree` never asks: it says so when the command isn't allowed yet.
 
 ### When something happens
 

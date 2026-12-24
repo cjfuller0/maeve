@@ -3,6 +3,7 @@
 const { execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const setup = require("./setup");
 
 const MAX = 6 << 20;
 
@@ -174,8 +175,9 @@ async function changes(dir, since, there = null) {
   return { root, at, against: fork?.name || null, more: fresh.length - added.shown, text: text + added.text };
 }
 
-/** A folder with branch checked out, next to the repository; made if there is none. */
-async function worktree(dir, branch, there = null) {
+/** A folder with branch checked out, next to the repository; made if there is none.
+ * copyIgnored: with the files that git leaves out but a program needs (setup.js). */
+async function worktree(dir, branch, there = null, copyIgnored = false) {
   const git = there ? overThere(there) : here;
   await git(dir, "check-ref-format", "--branch", branch).catch(() => { throw new Error(`"${branch}" can't be a branch's name`); });
   const list = (await git(dir, "worktree", "list", "--porcelain")).trim().split("\n\n").map((b) => ({
@@ -187,7 +189,16 @@ async function worktree(dir, branch, there = null) {
   const to = path.join(`${main}.worktrees`, branch.replace(/[^\w.-]+/g, "-"));
   const exists = await git(dir, "rev-parse", "--verify", "-q", `refs/heads/${branch}`).then(() => true, () => false);
   await git(dir, "worktree", "add", ...(exists ? [to, branch] : ["-b", branch, to]));
-  return { path: to, made: true };
+  return { path: to, made: true, ...(copyIgnored ? await setup.copy(git, main, to, there) : {}) };
+}
+
+/** What sets a new worktree of this project up: {key, name, run, script, allowed}. */
+async function setupOf(dir, allowed, there = null) {
+  const git = there ? overThere(there) : here;
+  const main = (await git(dir, "worktree", "list", "--porcelain")).match(/^worktree (.*)$/m)[1];
+  const key = `${there ? `${there.name}:` : ""}${main}`;
+  const offered = await setup.offer(git, dir);
+  return { key, name: path.posix.basename(main), ...offered, allowed: allowed.get(key, offered) };
 }
 
 async function push(root, git) {
@@ -254,4 +265,4 @@ function customCommands(userFile, dir) {
   return out;
 }
 
-module.exports = { history, shown, sync, discard, commit, isWorktree, removeWorktree, changes, worktree, customCommands };
+module.exports = { history, shown, sync, discard, commit, isWorktree, removeWorktree, changes, worktree, setupOf, customCommands };

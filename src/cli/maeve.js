@@ -662,6 +662,9 @@ async function main(argv) {
       const { opts, run } = beforeCommand(more, ["cwd"], ["background"]);
       const r = await ask({ cmd, branch, run, cwd: path.resolve(opts.cwd || process.cwd()), from: surface || undefined, background: opts.background });
       console.error(r.path);
+      if (r.problem) console.error(r.problem);
+      // no dialog: it could come up under the typing of someone who didn't start this
+      if (r.setup) console.error(`Not set up: \`${r.setup}\` has to be allowed first, with "Worktree Setup…" in the command palette.`);
       return console.log(r.pane);
     }
     case "tab": {
