@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("maeve", {
   moveToWindow: (id, groups) => ipcRenderer.send("win:move", id, groups),
   closeWindow: () => ipcRenderer.send("win:close"),
   onAdopt: on("win:adopt"),
+  ciFailures: (url, sha) => ipcRenderer.invoke("ci:failures", url, sha),
   worktreeSetup: (dir, host) => ipcRenderer.invoke("git:setup", dir, host),
   allowSetup: (key, offered, run) => ipcRenderer.invoke("git:allow-setup", key, offered, run),
   worktree: (dir, branch, host) => ipcRenderer.invoke("git:worktree", dir, branch, host),

@@ -25,7 +25,8 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Ready to Land**: every branch your agents work on, whichever vendor's, in one list: which
   can go into main now, what is in the way of the others (conflicts, failing tests or CI, work
   that isn't committed), which two don't go together, and in what order. Land one with a click,
-  or ask its agent to sort it out. Maeve merges on this computer only and never pushes.
+  or ask its agent to sort it out: when CI failed, *Ask to Fix* sends it what failed, picked from
+  the log (also in a workspace's right-click menu). Maeve merges on this computer only and never pushes.
 - **Second opinion**: another vendor's agent reviews what one made (Codex checks Claude, and the
   other way round), without being able to change anything. Send its answer back with a click.
 - **On your phone**: a web page with your agents, to answer their questions and tell them what to

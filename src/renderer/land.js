@@ -9,6 +9,8 @@ import { inOrder, names, resolveMessage } from "../shared/land.js";
 
 const api = window.maeve;
 
+const ciOf = (b) => b.panes.map((p) => p.git?.ci).find(Boolean) || null;
+
 /** The branches of all workspaces, in order: [{id, repo, branch, verdict, ws, panes, ...}]. */
 export async function landing(app) {
   // where the agents are; without one, where the workspace is
@@ -31,7 +33,7 @@ export async function landing(app) {
   });
   return inOrder([...all.values()].map((b) => ({
     ...b, agents: b.panes.filter((p) => p.vendors.length).map((p) => paneState(p)),
-    ci: b.panes.map((p) => p.git?.ci).find(Boolean) || null, tests: app.failingTests(b.ws)?.core || null,
+    ci: ciOf(b), fixable: ciOf(b)?.state === "failed" && ciOf(b).sha === b.head, tests: app.failingTests(b.ws)?.core || null,
   })));
 }
 
@@ -77,7 +79,7 @@ export class LandPane {
 
   draw() {
     const { rows } = this;
-    const seen = JSON.stringify(rows.map((b) => [plain(b), b.head, b.dirty, b.ws.opinion?.state, b.panes.flatMap((p) => p.vendors)]));
+    const seen = JSON.stringify(rows.map((b) => [plain(b), b.head, b.dirty, b.ws.opinion?.state, b.fixable, !!b.ws.fixing, b.panes.map((p) => p.vendors.length && paneState(p)), b.panes.flatMap((p) => p.vendors)]));
     if (seen === this.seen) return;
     this.seen = seen;
     this.lastOutput = Date.now();
@@ -107,6 +109,8 @@ export class LandPane {
       b.error || state === "empty" ? null : el("div.ld-acts",
         state === "ready" && b.local ? btn("Land", `Merge it into ${b.base}`, () => this.land(b), true) : null,
         state === "conflict" && agent && paneState(agent) === "idle" ? btn("Ask to Resolve", `Tell ${this.app.agentName(agent)} to merge ${b.base} and resolve the conflicts`, () => this.resolve(b, agent), true) : null,
+        b.fixable && agent && paneState(agent) === "idle" ? (b.ws.fixing ? el("span.ld-op", { text: "Reading CI's log…" })
+          : btn("Ask to Fix", `Send ${this.app.agentName(agent)} what failed in CI, with the end of the log`, () => this.fix(b, agent), true)) : null,
         btn("Review", "See the whole branch's changes", () => this.app.openReview(b.ws, b.root, b.dirty && !b.ahead ? "commit" : "branch")),
         op?.state === "running" ? el("span.ld-op", { text: `${op.name} is reviewing…` })
           : op ? btn(`${op.name}'s Review`, "See what it said", () => this.app.openReview(b.ws, b.root, "branch"))
@@ -130,6 +134,14 @@ export class LandPane {
     const r = await api.land(b.root, { head: b.head, baseHead: b.baseHead }, b.host);
     this.busy = false;
     this.say(r.error ? `Not merged: ${r.error}` : `${b.branch} is in ${b.base}. Not pushed.`);
+    this.load();
+  }
+
+  async fix(b, agent) {
+    const asked = this.app.fixCI(b.ws, agent, b.ci).then(() => `Sent it to ${this.app.agentName(agent)}`, (e) => `Not sent: ${e.message}`);
+    this.draw();
+    this.say(await asked);
+    this.draw();
     this.load();
   }
 

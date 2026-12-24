@@ -90,21 +90,42 @@ function summarize(runs, jobs = [], branch = null) {
   };
 }
 
+// how test runners, compilers and linters begin a line about something that failed
+const FAILURE = /^\s*(not ok\b|[✖✗✘×●]\s|FAIL(ED|URE)?\b|---\s*FAIL|E\s{2,}\S|\S*(Error|Exception|Panic)\b.{0,3}:|(fatal )?error(\[\w+\])?:|thread '.*' panicked|Traceback \(|\d+\) \S)|\berror( TS\d+)?: |(^\s*|:)\d+:\d+:?\s+error\b/;
+
+/** What matters of what a step printed, without gh's columns, times and colours: the lines
+ * about what failed with what follows them (in a long test run that isn't at the end), then
+ * the last ones up to its last error. */
+function readable(log, { lines = 120, after = 12, tail = 25, most = 8000 } = {}) {
+  const all = log.replace(/\r/g, "").split("\n").map((l) => l.replace(/^[^\t]*\t[^\t]*\t/, "").replace(/^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[\d;?]*[A-Za-z]/g, ""));
+  // after it come the steps that tidy up
+  const last = all.findLastIndex((l) => l.startsWith("##[error]"));
+  const kept = all.slice(0, last < 0 ? undefined : last + 1).filter((l) => !/^##\[(group|endgroup|debug)\]/.test(l))
+    .map((l) => (l.length > 400 ? `${l.slice(0, 400)}…` : l).replace(/^##\[error\]/, "Error: "));
+  while (kept.length && !kept.at(-1).trim()) kept.pop();
+  const show = new Set();
+  const failed = kept.flatMap((l, i) => (FAILURE.test(l) ? [i] : []));
+  // the first failure often is the cause of the others
+  const end = kept.length - (failed.some((i) => i < kept.length - tail) ? tail : lines);
+  for (let i = Math.max(0, end); i < kept.length; i++) show.add(i);
+  let size = [...show].reduce((n, i) => n + kept[i].length + 1, 0);
+  for (const f of failed) {
+    for (let i = Math.max(0, f - 1); i <= f + after && i < kept.length && show.size < lines && size < most; i++) if (!show.has(i)) { show.add(i); size += kept[i].length + 1; }
+  }
+  const at = [...show].sort((a, b) => a - b);
+  const out = at.map((i, n) => (n && i > at[n - 1] + 1 ? `[…]\n${kept[i]}` : kept[i])).join("\n").trim();
+  return out.length > most * 1.5 ? `${out.slice(0, most)}\n[…]\n${out.slice(-most / 2)}` : out;
+}
+
 class CICache {
   constructor(gh, onUpdate) {
     this.onUpdate = onUpdate;
     this.cache = new Map(); // root\0branch -> {until, info}
     this.pending = new Set();
-    this.run = gh ? (args, cwd) => new Promise((resolve, reject) => {
-      execFile(gh, args, { cwd, timeout: 20_000, maxBuffer: 8 << 20 }, (err, out) => {
-        if (err) return reject(err);
-        try {
-          resolve(JSON.parse(out));
-        } catch (e) {
-          reject(e);
-        }
-      });
+    this.text = gh ? (args, cwd, timeout = 20_000) => new Promise((resolve, reject) => {
+      execFile(gh, args, { cwd, timeout, maxBuffer: 64 << 20 }, (err, out) => (err ? reject(err) : resolve(out)));
     }) : null;
+    this.run = gh ? async (args, cwd) => JSON.parse(await this.text(args, cwd)) : null;
   }
 
   /** What is known now; looks it up again in the background when that is old. */
@@ -143,6 +164,31 @@ class CICache {
     const busy = current.some((r) => r.status !== "completed");
     return { info: summarize(runs, jobs, branch), ttl: busy ? BUSY_MS : IDLE_MS };
   }
+
+  /** What failed for a commit, with the end of each log: [{workflow, job, step, log, more}].
+   * url: of one of its runs, which says where to ask. more: the command for the whole log. */
+  async failures(url, sha) {
+    const [, host, slug] = String(url).match(/^https:\/\/([\w.-]+)\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+/) || [];
+    if (!this.run || !slug || !/^[0-9a-f]{7,64}$/.test(sha)) throw new Error("there is no GitHub run to look at");
+    const at = ["--repo", `${host}/${slug}`];
+    const runs = currentRuns((await this.run(["run", "list", ...at, `--commit=${sha}`, "--limit", "20", "--json", RUN_FIELDS])).filter((r) => r.headSha === sha));
+    const found = await Promise.all(runs.filter((r) => ["failed", "running"].includes(stateOf(r))).map(async (r) => {
+      const jobs = await this.run(["run", "view", ...at, String(r.databaseId), "--json", "jobs"]).then((x) => x.jobs || []);
+      const failed = jobs.filter((j) => stateOf(j) === "failed");
+      // one that didn't get as far as a job: its workflow file is wrong, say
+      if (!failed.length && stateOf(r) === "failed") return [{ workflow: r.workflowName, job: null, step: null, id: null, run: r.databaseId }];
+      return failed.map((j) => ({ workflow: r.workflowName, job: j.name, step: (j.steps || []).find((s) => stateOf(s) === "failed")?.name || null, id: j.databaseId, run: r.databaseId }));
+    }));
+    const all = found.flat();
+    return Promise.all(all.map(async ({ id, run, ...f }, i) => {
+      const more = id ? `gh run view --repo ${slug} --job ${id} --log-failed` : `gh run view --repo ${slug} ${run}`;
+      if (!id || i >= 4) return { ...f, log: null, more };
+      // the second way also has a finished job's log while others still run
+      const log = await this.text(["run", "view", ...at, "--job", String(id), "--log-failed"], undefined, 60_000).then((t) => t.trim() || Promise.reject(new Error("empty")))
+        .catch(() => this.text(["api", "--hostname", host, `repos/${slug}/actions/jobs/${id}/logs`], undefined, 60_000)).catch(() => "");
+      return { ...f, log: readable(log) || null, more };
+    }));
+  }
 }
 
-module.exports = { CICache, summarize, hasWorkflows, stateOf };
+module.exports = { readable, CICache, summarize, hasWorkflows, stateOf };

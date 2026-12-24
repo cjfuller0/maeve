@@ -27,7 +27,8 @@ import { Palette } from "./palette.js";
 import { phoneDialog } from "./phone.js";
 import { SearchPanel } from "./search.js";
 import { copyMode } from "./copymode.js";
-import { AlertsPanel } from "./alerts.js";
+import { AlertsPanel, reply } from "./alerts.js";
+import { ciMessage } from "../shared/land.js";
 import { SettingsPanel } from "./settings-panel.js";
 import { same } from "../shared/settings.js";
 import { editorCommand } from "../shared/editor.js";
@@ -645,6 +646,7 @@ class App {
   // ------------------------------------------------------------ menus
   async wsMenu(ws) {
     const windows = await api.windows();
+    const fixer = this.readyAgent(ws);
     const items = [
       { id: "rename", label: "Rename…" },
       { id: "new", label: "New Workspace Here" },
@@ -678,6 +680,7 @@ class App {
       null,
       ...(this.failingTests(ws) ? [{ id: "tests", label: "Forget the Failing Tests" }] : []),
       ...(ws.ci ? [{ id: "ci", label: "Open CI Run in Browser" }] : []),
+      ...(ws.ci?.state === "failed" ? [{ id: "fix-ci", label: fixer ? `Send CI Failure to ${this.agentName(fixer)}` : "Send CI Failure to an Agent (none is ready)", enabled: !!fixer && !ws.fixing }] : []),
       { id: "read", label: "Mark Read" },
       { id: "archive", label: "Archive" },
       { id: "close", label: "Close Workspace" },
@@ -708,7 +711,8 @@ class App {
     else if (id === "tests") {
       ws.testsForgotten = Date.now();
       this.refresh(true);
-    } else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
+    } else if (id === "fix-ci") this.fixCI(ws, fixer).catch((e) => this.notify(fixer, "CI failure not sent", e.message));
+    else if (id === "ci") ws.ci && api.openExternal(ws.ci.url);
     else if (id === "close") this.closeWs(ws);
   }
 
@@ -1559,6 +1563,27 @@ class App {
     if (about) this.notify(about, mine.name, r.error ? `Couldn't review the changes: ${r.error}` : "Has reviewed the changes", 0, true);
     if (r.error) throw new Error(r.error);
     return mine;
+  }
+
+  /** An agent in the workspace that can be given something to do. */
+  readyAgent(ws) {
+    return ws.panes.find((p) => p.vendors.length && paneState(p) === "idle") || null;
+  }
+
+  /** Send an agent what failed in CI. */
+  async fixCI(ws, agent, { url, sha } = ws.ci) {
+    if (ws.fixing) throw new Error("the log is being read already");
+    ws.fixing = true;
+    try {
+      const r = await api.ciFailures(url, sha);
+      if (r.error) throw new Error(r.error.split("\n").filter(Boolean).pop());
+      if (!r.ok.length) throw new Error("nothing has failed there any more");
+      // reading it took a while
+      if (!this.panesById.has(agent.id) || !agent.vendors.length || paneState(agent) !== "idle") throw new Error("the agent is no longer ready for it");
+      await reply(agent, ciMessage(sha, r.ok));
+    } finally {
+      ws.fixing = false;
+    }
   }
 
   stopOpinion(ws) {
