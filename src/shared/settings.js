@@ -87,6 +87,7 @@ const SETTINGS = [
   { key: "show-preview", type: "bool", default: true, label: "Live preview", help: "Show the latest lines of each workspace's terminals" },
   { key: "hover-preview", type: "bool", default: true, label: "Preview on hover", help: "Point at a workspace to see its terminals" },
 
+  { key: "setup-worktrees", type: "bool", default: true, label: "Set up new worktrees", help: "Copy .env files (or what .worktreeinclude names) and install packages, once you allowed the command" },
   { key: "tidy-worktrees", type: "bool", default: true, label: "Offer to remove worktrees", help: "When you close a worktree's workspace and everything in it is committed" },
 
   { section: "Review" },

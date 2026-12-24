@@ -9,6 +9,7 @@ const COMMANDS = {
   "to-new-window": ["Move Workspace to a New Window", null, null],
   "new-local-workspace": ["New Workspace on This Computer", null, null],
   "new-worktree": ["New Git Worktree…", "Cmd+Shift+Y", "Ctrl+Shift+Y"],
+  "worktree-setup": ["Worktree Setup…", null, null],
   "new-group": ["New Group", "Cmd+Shift+G", "Ctrl+Shift+G"],
   "new-tab": ["New Tab", "Cmd+Shift+O", "Ctrl+Shift+O"],
   "next-tab": ["Next Tab", "Ctrl+PageDown", "Ctrl+PageDown"],
