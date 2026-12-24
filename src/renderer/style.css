@@ -780,3 +780,16 @@ body[data-fx="prism"] .pane:focus-within::before {
 .ph-qr { display: block; flex: none; margin: 14px auto; width: 230px; height: 230px; image-rendering: pixelated; border-radius: 8px; }
 
 .dlg-text { max-height: 50vh; overflow: auto; }
+
+.wc { width: min(520px, 92vw); max-height: 88vh; margin-top: calc(6vh - 16vh); overflow: auto; outline: none; }
+.wc > * { flex: none; }
+.wc > b { font-size: 1.25em; }
+.wc-head { margin-top: 8px; font-weight: 600; }
+.wc-agent { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.wc-agent input { margin: 0; accent-color: var(--ring); }
+.wc-agent .set-btn { margin-left: auto; white-space: nowrap; }
+.wc-state { color: var(--muted); font-size: 0.92em; overflow-wrap: anywhere; }
+.wc-state.warn { color: var(--orange, #d19a66); }
+.wc-dir { overflow-wrap: anywhere; }
+.wc-problem { color: var(--red, #e06c75); }
+.wc-problem:empty { display: none; }

@@ -57,3 +57,38 @@ jobs:
             || gh release create "$GITHUB_REF_NAME" --title "Maeve $GITHUB_REF_NAME" --generate-notes || true
           gh release upload "$GITHUB_REF_NAME" --clobber \
             $(ls release/*.zip release/*.dmg release/*.tar.gz 2>/dev/null)
+
+  # GitHub's ARM computers are for public repositories
+  arm:
+    if: ${{ !github.event.repository.private }}
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+      - run: npm run dist -- --linux tar.gz --arm64
+      - run: gh release upload "$GITHUB_REF_NAME" --clobber release/Maeve-linux-arm64.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # maeve.rb for a Homebrew tap and PKGBUILD for the AUR
+  packages:
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [build, arm]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir files
+          gh release download "$GITHUB_REF_NAME" -D files -p '*.zip' -p '*.tar.gz'
+          node scripts/packages.js "${GITHUB_REF_NAME#v}" files
+          gh release upload "$GITHUB_REF_NAME" --clobber files/maeve.rb files/PKGBUILD

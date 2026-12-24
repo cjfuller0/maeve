@@ -1,6 +1,43 @@
 # Maeve
 
-A terminal for running many coding agents side by side, on macOS and Linux.
+**Run any mix of coding agents side by side, and know what is safe to merge.**
+A terminal for macOS and Linux, for Claude Code, Codex, OpenCode, Gemini and others.
+
+![Two agents start on branches of their own; one asks something and is answered; their work is merged](docs/demo.gif)
+
+<sub>The real app; the agents in this recording are scripted.</sub>
+
+- **See who needs you.** Every agent's status in one sidebar. Answer any of them without leaving what you are doing.
+- **They don't get in each other's way.** Each gets a branch and a folder of its own, with your `.env` files and packages.
+- **Know what can land.** Which branches merge, which clash, what fails, and in what order. One vendor's agent reviews another's work.
+- **Nothing stops.** Agents carry on when you quit or update Maeve, on servers over SSH too.
+- **Yours.** No account. Your agents' own configuration isn't touched.
+
+## Install
+
+macOS (Apple silicon or Intel) and Linux (x86_64 or ARM):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cjfuller0/maeve/main/install.sh | sh
+```
+
+Then:
+
+```sh
+maeve            # open Maeve
+maeve .          # open a workspace here (in a running Maeve, or start it)
+maeve update     # install the latest version
+maeve doctor     # are your agents and tools ready?
+maeve uninstall  # remove it (sessions and settings stay)
+```
+
+The app goes in `/Applications` on macOS (`~/Applications` if that isn't writable) and in
+`~/.local/share/maeve` on Linux, with a menu entry; the `maeve` command goes in `~/.local/bin`.
+macOS builds aren't notarized yet; the installer clears the download quarantine so it opens.
+
+Something not right? `maeve doctor` says which agents and tools are ready, and what to do if not.
+
+## Everything it does
 
 - **Workspaces** in a sidebar, optionally in coloured, collapsible **groups** (a workspace
   doesn't need a group: drag it to *No group* or use *Remove from Group*).
@@ -82,27 +119,6 @@ A terminal for running many coding agents side by side, on macOS and Linux.
 - **Session restore**: layouts, directories and Claude Code conversations come back after a
   restart (reattached if still running in the background, resumed otherwise), with the text
   that was on screen. Codex conversations too.
-
-## Install
-
-macOS (Apple silicon or Intel) and Linux (x86_64):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/cjfuller0/maeve/main/install.sh | sh
-```
-
-Then:
-
-```sh
-maeve            # open Maeve
-maeve .          # open a workspace here (in a running Maeve, or start it)
-maeve update     # install the latest version
-maeve uninstall  # remove it (sessions and settings stay)
-```
-
-The app goes in `/Applications` on macOS (`~/Applications` if that isn't writable) and in
-`~/.local/share/maeve` on Linux, with a menu entry; the `maeve` command goes in `~/.local/bin`.
-macOS builds aren't notarized yet; the installer clears the download quarantine so it opens.
 
 ## Build from source
 
@@ -318,3 +334,7 @@ MAEVE_E2E_CLAUDE_SID=<a session id with a transcript> npm run test:e2e   # + rea
 
 `MAEVE_STATE_DIR` and `MAEVE_RUNTIME_DIR` run an instance with its own
 state, settings file and socket.
+
+## Licence
+
+[MIT](LICENSE). What it contains of others: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

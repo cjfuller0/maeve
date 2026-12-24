@@ -94,6 +94,7 @@ function buildMenu(run, settings) {
         item("Notifications", "notifications"),
         item("Themes…", "themes"),
         item("Use from Your Phone…", "phone"),
+        item("Getting Started…", "welcome"),
         { type: "separator" },
         item("Bigger Text", "font-bigger"),
         item("Smaller Text", "font-smaller"),
