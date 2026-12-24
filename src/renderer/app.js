@@ -982,7 +982,7 @@ class App {
         p.workingSince ||= Date.now();
         p.workedAt = Date.now();
       } else if (p.workedAt && Date.now() - p.workedAt > 5000) {
-        const quiet = !p.status.claude && !p.asking && p.vendors.length && p.workedAt - p.workingSince > 3000
+        const quiet = !this.hooked(p) && !p.asking && p.vendors.length && p.workedAt - p.workingSince > 3000
           && !this.notes.some((n) => n.pane === p && n.t > p.workedAt - 3000);
         p.workedAt = p.workingSince = 0;
         if (quiet) this.finished(p, "Finished, ready for more");
@@ -1087,6 +1087,11 @@ class App {
     }
   }
 
+  /** The key of the status that an agent's own hooks gave, if any. */
+  hooked(p) {
+    return Object.keys(p.status).find((k) => p.status[k].owner) || null;
+  }
+
   /** What to call a pane's agent. */
   agentName(p) {
     const v = p.vendors[0];
@@ -1123,7 +1128,8 @@ class App {
    * nothing says that a question was answered: the screen is right about both. */
   checkQuestion(p) {
     const question = p.readQuestion();
-    const st = p.status.claude;
+    const key = this.hooked(p);
+    const st = p.status[key];
     if (question) {
       if (!p.asking?.question || !sameQuestion(p.asking.question, question)) {
         p.asking = { question, t: p.asking?.t || Date.now(), told: p.asking?.told };
@@ -1139,9 +1145,9 @@ class App {
       p.asking = null;
       this.markRead(p);
     }
-    if (st?.color === "orange" && p.activityWord) p.status.claude = { ...st, value: "Running", color: "green", icon: "spinner" };
+    if (st?.color === "orange" && p.activityWord) p.status[key] = { ...st, value: "Running", color: "green", icon: "spinner" };
     // it says it needs something that isn't a list of choices
-    if (p.status.claude?.color === "orange") p.asking ||= { text: p.ws.note || "Needs your attention", t: Date.now(), told: true };
+    if (p.status[key]?.color === "orange") p.asking ||= { text: p.ws.note || "Needs your attention", t: Date.now(), told: true };
     else p.asking = null;
   }
 

@@ -375,6 +375,23 @@ function claudeMessages(ev, surface) {
   }
 }
 
+/** Map what OpenCode's plugin says (src/main/agent-hooks.js) to sidebar messages. */
+function openCodeMessages(ev, surface) {
+  // "other": an agent without a colour of its own in the usage chart. The status goes when its owner does
+  const status = (value, color, icon) => ({ cmd: "set-status", surface, key: "other", value, color, icon, priority: 100, owner: "opencode" });
+  const note = (body, finished) => ({ cmd: "notify", surface, title: "OpenCode", body, ...(finished ? { finished } : {}) });
+  switch (ev.event) {
+    case "working":
+      return [status("Running", "green", "spinner")];
+    case "asks":
+      return [status("Needs input", "orange", "!"), note(firstWords(ev.text) || "Needs an answer")];
+    case "done":
+      return [status("Ready", "blue"), note(firstWords(ev.text) || "Finished, ready for more", true)];
+    default:
+      return [];
+  }
+}
+
 /** The user's own statusline command from ~/.claude/settings.json, if any. */
 function userStatusLine() {
   for (const f of ["settings.local.json", "settings.json"]) {
@@ -420,6 +437,18 @@ async function main(argv) {
       p.stdin.end(input);
       await new Promise((r) => p.on("close", r));
     }
+    return;
+  }
+
+  if (cmd === "opencode-hook") {
+    let ev = {};
+    try {
+      ev = JSON.parse(await readStdin());
+    } catch {
+      /* empty */
+    }
+    const msgs = surface ? openCodeMessages(ev, surface) : [];
+    if (msgs.length) await send(msgs).catch((e) => keepForLater(msgs, null, e));
     return;
   }
 
@@ -744,4 +773,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { claudeMessages, firstWords, parse, defaultSocket, themeNames, checkTheme };
+module.exports = { claudeMessages, openCodeMessages, firstWords, parse, defaultSocket, themeNames, checkTheme };

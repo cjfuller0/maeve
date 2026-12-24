@@ -10,6 +10,7 @@ const os = require("os");
 const path = require("path");
 
 const claude = require("./claude");
+const agentHooks = require("./agent-hooks");
 const { validSid } = require("../shared/claude-session");
 const procinfo = require("./procinfo");
 const shellInt = require("./shell");
@@ -129,7 +130,8 @@ function installRuntime() {
   fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
   let cliPath = path.join(__dirname, "..", "cli", "maeve.js");
   if (app.isPackaged) cliPath = cliPath.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-  const { settings } = claude.install(BIN_DIR, { execPath: process.execPath, cliPath, sock: SOCK, runAsNode: true });
+  const { settings, maeveCmd } = claude.install(BIN_DIR, { execPath: process.execPath, cliPath, sock: SOCK, runAsNode: true });
+  agentHooks.install(BIN_DIR, maeveCmd);
   claudeSettings = settings;
   shellInt.install(path.join(RUNTIME_DIR, "shell"));
   // ssh runs this for passwords, passphrases and unknown hosts: it asks in a dialog
