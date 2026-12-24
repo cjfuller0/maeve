@@ -39,6 +39,20 @@ function descendants(pid, table) {
   return out;
 }
 
+/** The processes of a terminal's own agents. Not of an agent that another one started, for a
+ * review or a test: that one isn't what the terminal shows, and what the screen says of
+ * its work isn't about it. */
+function agentPids(pid, table) {
+  const out = [];
+  const look = (p, within) => {
+    const v = vendorOf(table.procs.get(p)?.args || "");
+    if (v && (!within || v === within)) out.push(p);
+    for (const k of table.kids.get(p) || []) look(k, within || v);
+  };
+  look(pid, null);
+  return out;
+}
+
 const SCRIPT_RUNNERS = new Set(["python", "python3", "node", "bun", "deno", "ruby", "perl", "sh", "bash", "zsh"]);
 
 /** Splits a ps args string into argv (good enough: ps does not keep quoting). */
@@ -235,6 +249,6 @@ function serverName(args) {
 }
 
 module.exports = {
-  servers, codexSession, otherName,
+  servers, codexSession, otherName, agentPids,
   parsePs, psTable, descendants, programOf, commandLabel, foreground, vendorOf, VENDORS, cwds, listeningPorts, IS_MAC,
 };

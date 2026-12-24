@@ -476,9 +476,12 @@ function describe(pid, table) {
     if (!p) continue;
     const [name] = procinfo.programOf(p.args);
     if (name) names.add(name);
-    const v = procinfo.vendorOf(p.args);
-    if (v) paneVendors.add(v);
-    if (v === "other") other ||= procinfo.otherName(p.args);
+  }
+  for (const d of procinfo.agentPids(pid, table)) {
+    const { args } = table.procs.get(d);
+    const v = procinfo.vendorOf(args);
+    paneVendors.add(v);
+    if (v === "other") other ||= procinfo.otherName(args);
   }
   return { desc, info: { fg: procinfo.foreground(pid, table), procs: [...names], vendors: [...paneVendors], ...(other ? { other } : {}) } };
 }
