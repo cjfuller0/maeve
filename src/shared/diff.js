@@ -55,4 +55,11 @@ function reviewMessage(comments) {
   return `Please address ${comments.length === 1 ? "this review comment" : "these review comments"} on your changes:\n\n${comments.map(one).join("\n")}`;
 }
 
-module.exports = { parseDiff, reviewMessage };
+/** What the agent that made the changes is told of another's review. */
+function opinionMessage(name, text) {
+  // it is pasted into a terminal: nothing in it may end the paste or press a key
+  const clean = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+  return `${name} reviewed your changes. It may be wrong: check each point, fix what is right, and say which ones you disagree with and why.\n\n${clean}`;
+}
+
+module.exports = { parseDiff, reviewMessage, opinionMessage };

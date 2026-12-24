@@ -748,3 +748,28 @@ body[data-fx="prism"] .pane:focus-within::before {
   .fl-edit { min-height: 0; }
   .md { padding: 12px 14px 30px; }
 }
+
+/* a second opinion, above the changes it is about */
+.rv-opinion { flex: none; max-height: 45%; overflow: auto; border-bottom: 1px solid var(--line); background: var(--card); }
+.rv-opinion[hidden] { display: none; }
+.rv-ophead { position: sticky; top: 0; display: flex; gap: 8px; align-items: center; padding: 7px 12px; background: var(--card); font-size: 12px; }
+.rv-ophead b { flex: 1; }
+.rv-optext { margin: 0; padding: 2px 12px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12.5px; line-height: 1.5; user-select: text; outline: none; }
+
+/* Ready to Land */
+.ld-title { padding: 0 4px 0 8px; font-size: 12.5px; white-space: nowrap; }
+.ld-repo { padding: 10px 6px 5px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted); }
+.ld-row { --mark: var(--faint); margin-bottom: 8px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 12.5px; }
+.ld-row.ready { --mark: var(--green); }
+.ld-row.conflict, .ld-row.failing, .ld-row.unknown { --mark: var(--red); }
+.ld-row.waiting, .ld-row.uncommitted { --mark: #d19a66; }
+.ld-row.working, .ld-row.checking { --mark: var(--ring); }
+.ld-head { display: flex; gap: 8px; align-items: center; }
+.ld-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mark); }
+.ld-name { min-width: 0; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-weight: 700; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.ld-name:hover, .ld-name:focus-visible { text-decoration: underline; }
+.ld-size { margin-left: auto; font-size: 11.5px; white-space: nowrap; }
+.ld-why, .ld-clash { margin: 4px 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
+.ld-clash { color: #d19a66; }
+.ld-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0 16px; }
+.ld-op { color: var(--muted); }

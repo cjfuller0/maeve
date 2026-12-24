@@ -89,6 +89,10 @@ const SETTINGS = [
 
   { key: "tidy-worktrees", type: "bool", default: true, label: "Offer to remove worktrees", help: "When you close a worktree's workspace and everything in it is committed" },
 
+  { section: "Review" },
+  { key: "review-with", type: "choice", options: ["codex", "claude", "own"], default: null, label: "Second opinion from", help: "Who reviews an agent's changes when you ask. auto: another vendor than the one that made them. own: your command below" },
+  { key: "review-command", type: "text", default: null, label: "Your own reviewer", help: "A command that reads a prompt with the changes on its standard input, and prints its review, e.g. ollama run qwen3-coder", when: { "review-with": "own" } },
+
   { section: "Notifications" },
   { key: "desktop-notifications", type: "bool", default: true, label: "Desktop notifications", help: "When an agent needs you and Maeve isn't focused" },
   { key: "notify-when-finished", type: "bool", default: true, label: "When an agent finishes", help: "Off: only when one needs you" },

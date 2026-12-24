@@ -26,6 +26,8 @@ const { Remotes, validHost, knownHosts } = require("./remote");
 const { SystemMonitor, localModels } = require("./system");
 const browser = require("./browser");
 const review = require("./review");
+const land = require("./land");
+const { Opinions } = require("./opinion");
 const files = require("./files");
 const { Screens } = require("./screens");
 const { buildMenu } = require("./menu");
@@ -110,6 +112,7 @@ const usage = new Usage({ file: path.join(app.getPath("userData"), "limits.json"
 let runningVendors = new Set();
 let forceSlow = false; // a PR or CI lookup finished: refresh git info on the next tick
 const prs = new PRCache(which("gh"), () => (forceSlow = true));
+const opinions = new Opinions((name) => which(name));
 const ci = new CICache(which("gh"), () => (forceSlow = true));
 let gitByPane = {};
 let claudeSettings = null;
@@ -211,7 +214,7 @@ async function request(msg, c) {
   // the window with the pane it is about first, then the one in use, then the others
   const at = [homes.get(msg.pane), homes.get(msg.from), front()?.webContents.id, ...wins.keys()].filter((id) => wins.has(id));
   const order = [...new Set(at)].map((id) => wins.get(id).w);
-  if (msg.cmd === "list") {
+  if (msg.cmd === "list" || msg.cmd === "ready") {
     const all = await Promise.all(order.map((w) => askWindow(w, msg, c)));
     return all.find((r) => r.error) || { ok: all.flatMap((r) => r.ok) };
   }
@@ -959,6 +962,27 @@ function wireIpc() {
       return { error: e.message };
     }
   };
+  ipcMain.handle("land:look", async (_e, spots) => {
+    // each computer's on its own; one that can't be reached doesn't keep the others
+    const out = Array(spots.length).fill(null);
+    await Promise.all([...new Set(spots.map((s) => s.host))].map(async (host) => {
+      const at = spots.flatMap((s, i) => (s.host === host ? [i] : []));
+      const got = await land.look(at.map((i) => String(spots[i].dir)), host ? remotes.host(host) : null).catch(() => []);
+      at.forEach((i, n) => (out[i] = got[n] || null));
+    }));
+    return out;
+  });
+  ipcMain.handle("land:merge", outcome((dir, seen, host) => land.land(String(dir), { head: String(seen.head), baseHead: String(seen.baseHead) }, host ? remotes.host(host) : null)));
+  ipcMain.handle("opinion:vendors", () => opinions.vendors());
+  ipcMain.handle("opinion:ask", outcome(async (id, { vendor, dir, host, about }) => {
+    const there = host ? remotes.host(host) : null;
+    // the whole branch with what isn't committed; without a branch, only the latter
+    let r = await review.changes(String(dir), "branch", there).catch(() => null);
+    if (!r?.text.trim()) r = await review.changes(String(dir), "commit", there);
+    if (!r.text.trim()) throw new Error("there are no changes to review");
+    return opinions.ask(String(id), { vendor, command: vendor === "own" ? settings.values["review-command"] : null, dir: host ? null : r.root, diff: r.text, about: String(about || "") });
+  }));
+  ipcMain.on("opinion:stop", (_e, id) => opinions.stop(String(id)));
   ipcMain.handle("git:changes", outcome((dir, since, host) => review.changes(String(dir), since, host ? remotes.host(host) : null)));
   ipcMain.handle("git:worktree", outcome((dir, branch, host) => review.worktree(String(dir), String(branch), host ? remotes.host(host) : null)));
   ipcMain.handle("git:commit", outcome((dir, message, push, host, only) => review.commit(String(dir), String(message), !!push, host ? remotes.host(host) : null, Array.isArray(only) ? only.map(String) : null)));
@@ -1026,6 +1050,7 @@ if (RELAUNCHING) {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => requestSaveThenQuit());
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
+    opinions.stopAll();
     remotes.close();
     try {
       fs.unlinkSync(SOCK);

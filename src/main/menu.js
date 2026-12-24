@@ -51,6 +51,8 @@ function buildMenu(run, settings) {
         item("Split Down", "split-down"),
         item("Open Browser", "open-browser"),
         item("Review Changes", "review-changes"),
+        item("Second Opinion on the Changes", "second-opinion"),
+        item("Ready to Land", "ready-to-land"),
         item("Files", "open-files"),
         item("Notes", "notes"),
         { type: "separator" },

@@ -10,8 +10,8 @@ const SUB = {
   completion: ["bash", "zsh", "fish"], help: ["browser"], resume: ["set", "clear"],
 };
 const COMMANDS = [
-  "attach", "browser", "clear-progress", "clear-status", "close", "completion", "config", "events", "focus", "help", "layout", "list", "move", "new", "notify", "open",
-  "read", "resize", "resume", "send", "set-progress", "set-status", "split", "swap", "tab", "theme", "toggle", "wait", "workspace", "worktree", "zoom",
+  "attach", "browser", "clear-progress", "clear-status", "close", "completion", "config", "events", "focus", "help", "layout", "list", "move", "new", "notify", "open", "opinion",
+  "read", "ready", "resize", "resume", "send", "set-progress", "set-status", "split", "swap", "tab", "theme", "toggle", "wait", "workspace", "worktree", "zoom",
 ];
 
 const bash = () => `_maeve() {

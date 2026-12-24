@@ -85,7 +85,7 @@ function summarize(runs, jobs = [], branch = null) {
     lines.push(`  ${j.name}: ${stateOf(j)}${step ? `, ${step.name}` : ""}`);
   }
   return {
-    state, workflow: lead.workflowName, detail, url: lead.url, at: Date.parse(lead.createdAt) || 0,
+    state, sha: lead.headSha, workflow: lead.workflowName, detail, url: lead.url, at: Date.parse(lead.createdAt) || 0,
     title: `GitHub Actions for commit ${String(lead.headSha).slice(0, 7)}\n${lines.join("\n")}`,
   };
 }

@@ -120,7 +120,7 @@ export class SettingsPanel {
     }
     if (s.type === "choice") {
       return el("select.set-input", { ...label, on: { change: (e) => this.set(s.key, e.target.value) } },
-        s.options.map((o) => el("option", { value: o, text: o, selected: o === value })));
+        [...(s.default === null ? ["auto"] : []), ...s.options].map((o) => el("option", { value: o, text: o, selected: o === (value ?? "auto") })));
     }
     if (s.type === "theme") {
       return el("button.set-input", {

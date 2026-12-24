@@ -4,6 +4,7 @@
 
 import { ask } from "./dialog.js";
 import { toUrl } from "./browser.js";
+import { landing, plain } from "./land.js";
 
 const QUIET_MS = 2000; // an agent between two steps isn't finished
 const START_MS = 4000; // how long something just sent may take to get going
@@ -211,6 +212,16 @@ const COMMANDS = {
     app.style(ws, { color: m.color, about: m.about, pinned: m.pinned, muted: m.muted, theme: m.theme, icon: m.icon });
     if (m.group) app.placeWs(ws, { group: app.findGroup(m.group) });
     return {};
+  },
+
+  /** Every branch that is worked on here, and what is in its way. */
+  ready: async (app) => (await landing(app)).map(plain),
+
+  /** Another vendor's review of a workspace's changes. */
+  async opinion(app, m) {
+    const p = findPane(app, m.pane);
+    const r = await app.secondOpinion(p.ws, { vendor: m.with, dir: p.cwd(), author: p.vendors.length ? p : null });
+    return { text: r.text, vendor: r.vendor };
   },
 
   open(app, m) {
