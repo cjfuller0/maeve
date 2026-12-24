@@ -1,7 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { testCommands, readRun, TestRuns, failing } = require("../src/shared/tests");
-const { readLine } = require("../src/main/tickets");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { readLine, TicketWatch } = require("../src/main/tickets");
 
 test("which commands run tests", () => {
   const cores = (c) => testCommands(c).map((x) => x.core);
@@ -19,6 +22,7 @@ test("how they went", () => {
   const went = (...a) => { const r = readRun(...a); return r && (r.ok ? "ok" : r.count ?? "failed"); };
   for (const [want, ...a] of [
     ["ok", "npm test", "# pass 9\n# fail 0\n", 0], [2, "npm test 2>&1 | tail", "# pass 9\n# fail 2\n", 0], [1, "npm test", "ℹ pass 1\nℹ fail 1", 1],
+    ["ok", "npm test > a.log; grep -E '^# ' a.log | tr '\\n' ' '", "a.log # pass 136 # fail 0 # skipped 3 \nb.log # pass 1 # fail 0 ", 0], [2, "npm test | tr '\\n' ' '", "# pass 9 # fail 2 # skipped 0", 0],
     [3, "jest", "Tests:       3 failed, 1 skipped, 10 passed, 14 total", 1], ["ok", "npx jest | tail -4", "Tests:       10 passed, 10 total", 0],
     [1, "vitest run", " Test Files  1 failed (1)\n      Tests  \x1b[31m1 failed\x1b[39m | 3 passed (4)", 1], ["ok", "vitest run | cat", "      Tests  4 passed (4)", 0],
     [2, "pytest", "FAILED a.py::x\n====== 2 failed, 5 passed in 0.31s ======", 1], ["ok", "pytest -q | tail -1", "5 passed in 0.31s", 0],
@@ -65,4 +69,26 @@ test("tests in Claude Code's and Codex's logs", () => {
   const t = Date.parse("2026-01-01T00:00:00Z");
   assert.deepEqual(got, [["npm test", 1, t], ["pytest", 0, t], ["cargo test", 101, t], ["go test ./...", 0, t]]);
   assert.equal(tests.size, 0);
+});
+
+test("a long log is read in part: a failure from before the gap says nothing about now", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "maeve-unit-"));
+  const dir = path.join(home, ".claude", "projects", "-p");
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const ran = (id, minAgo, out) => [
+    { type: "assistant", timestamp: new Date(now - minAgo * 60_000).toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "npm test" } }] } },
+    { type: "user", timestamp: new Date(now - minAgo * 60_000).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: out }] } },
+  ].map((x) => `${JSON.stringify(x)}\n`).join("");
+  const filler = (mb) => `${JSON.stringify({ type: "x", text: "x".repeat(1000) })}\n`.repeat(mb * 1024);
+  const sees = async (name, text) => {
+    fs.writeFileSync(path.join(dir, `${name}.jsonl`), text);
+    const watch = new TicketWatch(null, home);
+    await watch.look([{ id: "p", claude: name, agent: "claude" }]);
+    return failing(watch.runs.p, now)?.count ?? null;
+  };
+  const failed = ran("a", 60, "# fail 1"), passed = ran("b", 50, "# fail 0");
+  assert.equal(await sees("aaaaaaaa", failed), 1);
+  assert.equal(await sees("bbbbbbbb", failed + filler(3) + passed + filler(8)), null, "put right in the part left out");
+  assert.equal(await sees("cccccccc", filler(9) + ran("c", 5, "# fail 2")), 2, "a late one counts");
 });
