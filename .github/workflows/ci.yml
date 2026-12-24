@@ -1,7 +1,7 @@
 name: CI
 
-# This repo is private, so runs use up GitHub's free monthly allowance. A macOS minute
-# costs about 10 Linux ones: macOS is left out of pushes to branches other than main.
+# While the repo is private, runs use up GitHub's free monthly allowance, and a macOS
+# minute costs about 10 Linux ones: macOS is left out of pushes to branches other than main.
 on:
   push:
   pull_request:

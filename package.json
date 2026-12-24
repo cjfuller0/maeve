@@ -23,7 +23,8 @@
       "dist/**/*",
       "icons/**/*",
       "!dist/*.map",
-      "package.json"
+      "package.json",
+      "THIRD-PARTY-NOTICES.md"
     ],
     "asarUnpack": [
       "src/cli/**",
@@ -50,6 +51,8 @@
         }
       ],
       "icon": "icons/maeve-mac.png",
+      "entitlements": "scripts/entitlements.mac.plist",
+      "entitlementsInherit": "scripts/entitlements.mac.plist",
       "extendInfo": {
         "NSAppleEventsUsageDescription": "Maeve runs your shell, which may control other apps."
       }
